@@ -36,7 +36,83 @@
  #define BCM2835_AUDIO_LOCK(sc)		mtx_lock(&(sc)->lock)
  #define BCM2835_AUDIO_LOCKED(sc)	mtx_assert(&(sc)->lock, MA_OWNED)
  #define BCM2835_AUDIO_UNLOCK(sc)	mtx_unlock(&(sc)->lock)
-@@ -278,9 +305,11 @@
+@@ -198,21 +225,22 @@
+ 	BCM2835_AUDIO_UNLOCK(sc);
+ }
+ 
+-static void
+-bcm2835_audio_callback(void *param, const VCHI_CALLBACK_REASON_T reason, void *msg_handle)
++/*
++ * Takes one message from the service queue and handles it.  Returns 0 when
++ * a message was taken, non-zero when the queue is empty.
++ */
++static int
++bcm2835_audio_dequeue(struct bcm2835_audio_info *sc,
++    VCHI_SERVICE_HANDLE_T handle)
+ {
+-	struct bcm2835_audio_info *sc = (struct bcm2835_audio_info *)param;
+ 	int32_t status;
+ 	uint32_t msg_len;
+ 	VC_AUDIO_MSG_T m;
+ 
+-	if (reason != VCHI_CALLBACK_MSG_AVAILABLE)
+-		return;
+-
+-	status = vchi_msg_dequeue(sc->vchi_handle,
++	status = vchi_msg_dequeue(handle,
+ 	    &m, sizeof m, &msg_len, VCHI_FLAGS_NONE);
+ 	if (status != 0)
+-		return;
++		return (status);
+ 	if (m.type == VC_AUDIO_MSG_TYPE_RESULT) {
+ 		if (m.u.result.success) {
+ 			device_printf(sc->dev,
+@@ -230,7 +258,7 @@
+ 		if (m.u.complete.cookie != BCM2835_AUDIO_WRITE_COOKIE) {
+ 			device_printf(sc->dev, "invalid cookie in COMPLETE: %#x\n",
+ 			    m.u.complete.cookie);
+-			return;
++			return (0);
+ 		}
+ 
+ 		int count = m.u.complete.count & 0xffff;
+@@ -267,20 +295,47 @@
+ 		BCM2835_AUDIO_UNLOCK(sc);
+ 	} else
+ 		printf("%s: unknown m.type: %d\n", __func__, m.type);
++
++	return (0);
++}
++
++static void
++bcm2835_audio_callback(void *param, const VCHI_CALLBACK_REASON_T reason, void *msg_handle)
++{
++	struct bcm2835_audio_info *sc = (struct bcm2835_audio_info *)param;
++	VCHI_SERVICE_HANDLE_T handle;
++
++	if (reason != VCHI_CALLBACK_MSG_AVAILABLE)
++		return;
++
++	/*
++	 * The handle is published with a release store once the service is
++	 * open (delayed_init) and read once here.  A callback that runs
++	 * earlier leaves its message queued; delayed_init drains the queue
++	 * after publishing the handle.
++	 */
++	handle = (VCHI_SERVICE_HANDLE_T)atomic_load_acq_ptr(
++	    (volatile uintptr_t *)&sc->vchi_handle);
++	if (handle == VCHIQ_SERVICE_HANDLE_INVALID)
++		return;
++	(void)bcm2835_audio_dequeue(sc, handle);
+ }
+ 
+ /* VCHIQ stuff */
+ static void
+ bcm2835_audio_init(struct bcm2835_audio_info *sc)
+ {
++	VCHI_SERVICE_HANDLE_T handle = VCHIQ_SERVICE_HANDLE_INVALID;
+ 	int status;
+ 
  	/* Initialize and create a VCHI connection */
  	status = vchi_initialise(&sc->vchi_instance);
  	if (status != 0) {
@@ -48,20 +124,42 @@
  
  	status = vchi_connect(NULL, 0, sc->vchi_instance);
  	if (status != 0) {
-@@ -308,20 +337,65 @@
- 		sc->vchi_handle = VCHIQ_SERVICE_HANDLE_INVALID;
- }
+@@ -301,27 +356,82 @@
+ 	    0   /* want crc check on bulk transfers */
+ 	};
+ 
+-	status = vchi_service_open(sc->vchi_instance, &params,
+-	    &sc->vchi_handle);
+-
++	/*
++	 * Open into a local: the shim stores the handle before the open has
++	 * finished, and callbacks of the open may already run.  The handle
++	 * is published once, after a successful open, and then every message
++	 * that arrived before is taken from the queue.
++	 */
++	status = vchi_service_open(sc->vchi_instance, &params, &handle);
+ 	if (status != 0)
+-		sc->vchi_handle = VCHIQ_SERVICE_HANDLE_INVALID;
+-}
++		return;
  
 -static void
++	atomic_store_rel_ptr((volatile uintptr_t *)&sc->vchi_handle,
++	    (uintptr_t)handle);
++	while (bcm2835_audio_dequeue(sc, handle) == 0)
++		;
++}
++
 +/*
 + * Closes the service and disconnects the instance, each only if it exists.
 + * Returns 0 when nothing is left that can call back into sc, EBUSY when a
 + * signal kept interrupting the close or disconnect; detach then must not
 + * free sc, and may call this again.
 + *
-+ * vchi_service_close() and vchi_disconnect() wait with down_interruptible()
-+ * (vchiq_core.c) and return VCHIQ_RETRY when the calling process has a
-+ * signal pending, leaving the service open.  The vchiq API offers no
++ * vchi_service_close() waits with down_interruptible() (vchiq_core.c) and
++ * returns VCHIQ_RETRY when the calling process has a signal pending, leaving
++ * the service open; vchi_disconnect() takes its lock uninterruptibly
++ * (vchiq_shutdown), so its retry below is only a safeguard.  The vchiq API offers no
 + * uninterruptible variant, and a signal stays pending while the process is
 + * in the kernel, so the call is repeated with a pause between the tries;
 + * the close itself proceeds in the vchiq slot handler thread meanwhile.  A
@@ -121,7 +219,7 @@
  }
  
  static void
-@@ -499,18 +573,22 @@
+@@ -499,18 +609,22 @@
  	ch->playback_state = PLAYBACK_IDLE;
  
  	while (1) {
@@ -149,7 +247,7 @@
  		flags = sc->flags_pending;
  		/* Clear pending flags */
  		sc->flags_pending = 0;
-@@ -581,7 +659,15 @@
+@@ -581,7 +695,15 @@
  		BCM2835_AUDIO_UNLOCK(sc);
  	}
  
@@ -165,7 +263,7 @@
  	sc->worker_state = WORKER_STOPPED;
  	cv_signal(&sc->worker_cv);
  	BCM2835_AUDIO_UNLOCK(sc);
-@@ -598,6 +684,8 @@
+@@ -598,6 +720,8 @@
  	if (kproc_create(bcm2835_audio_worker, (void*)sc, &newp, 0, 0,
  	    "bcm2835_audio_worker") != 0) {
  		printf("failed to create bcm2835_audio_worker\n");
@@ -174,7 +272,7 @@
  	}
  }
  
-@@ -823,9 +911,13 @@
+@@ -823,9 +947,13 @@
  	struct sysctl_oid_list *tree;
  
  	/*
@@ -190,7 +288,18 @@
  	tree_node = device_get_sysctl_tree(sc->dev);
  	tree = SYSCTL_CHILDREN(tree_node);
  	SYSCTL_ADD_PROC(ctx, tree, OID_AUTO, "dest",
-@@ -856,6 +948,13 @@
+@@ -845,8 +973,8 @@
+ 			CTLFLAG_RD, &sc->pch.underruns,
+ 			"callback underruns");
+ 	SYSCTL_ADD_INT(ctx, tree, OID_AUTO, "freebuffer",
+-			CTLFLAG_RD, &sc->pch.available_space,
+-			sc->pch.available_space, "callbacks total");
++			CTLFLAG_RD, &sc->pch.available_space, 0,
++			"free space in the playback buffer, bytes");
+ 	SYSCTL_ADD_INT(ctx, tree, OID_AUTO, "starved",
+ 			CTLFLAG_RD, &sc->pch.starved,
+ 			sc->pch.starved, "number of starved conditions");
+@@ -856,6 +984,13 @@
  bcm2835_audio_identify(driver_t *driver, device_t parent)
  {
  
@@ -204,7 +313,7 @@
  	BUS_ADD_CHILD(parent, 0, "pcm", 0);
  }
  
-@@ -895,6 +994,7 @@
+@@ -895,6 +1030,7 @@
  		device_printf(sc->dev, "pcm_register failed\n");
  		goto no;
  	}
@@ -212,7 +321,7 @@
  
  	bcm2835_audio_reset_channel(&sc->pch);
  	bcm2835_audio_create_worker(sc);
-@@ -902,7 +1002,11 @@
+@@ -902,7 +1038,11 @@
  	vchi_audio_sysctl_init(sc);
  
  no:
@@ -225,7 +334,7 @@
  }
  
  static int
-@@ -919,6 +1023,9 @@
+@@ -919,6 +1059,9 @@
  	    "bcm_audio_lock", MTX_DEF);
  	cv_init(&sc->worker_cv, "worker_cv");
  	sc->vchi_handle = VCHIQ_SERVICE_HANDLE_INVALID;
@@ -235,7 +344,7 @@
  
  	/*
  	 * We need interrupts enabled for VCHI to work properly,
-@@ -933,34 +1040,101 @@
+@@ -933,34 +1076,101 @@
      	return 0;
  
  no:
@@ -290,7 +399,10 @@
 +		sc->initDone = 1;
 +		BCM2835_AUDIO_UNLOCK(sc);
 +	}
-+	BCM2835_AUDIO_LOCK(sc);
+ 	BCM2835_AUDIO_LOCK(sc);
+-	sc->worker_state = WORKER_STOPPING;
+-	cv_signal(&sc->worker_cv);
+-	/* Wait for thread to exit */
 +	while (!sc->initDone)
 +		cv_wait(&sc->worker_cv, &sc->lock);
 +	BCM2835_AUDIO_UNLOCK(sc);
@@ -304,10 +416,7 @@
 +	}
 +
 +	/* 3. Stop worker thread */
- 	BCM2835_AUDIO_LOCK(sc);
--	sc->worker_state = WORKER_STOPPING;
--	cv_signal(&sc->worker_cv);
--	/* Wait for thread to exit */
++	BCM2835_AUDIO_LOCK(sc);
 +	if (sc->worker_state == WORKER_RUNNING) {
 +		sc->worker_state = WORKER_STOPPING;
 +		cv_signal(&sc->worker_cv);
@@ -348,6 +457,25 @@
      	free(sc, M_DEVBUF);
  
  	return 0;
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
+@@ -130,8 +130,14 @@
+ 	vchiq_log_trace(vchiq_core_log_level,
+ 		"%s(%p) called", __func__, instance);
+ 
+-	if (lmutex_lock_interruptible(&state->mutex) != 0)
+-		return VCHIQ_RETRY;
++	/*
++	 * Not interruptible: on a signal this used to return VCHIQ_RETRY
++	 * and keep the instance, which the callers that do not retry
++	 * (vchiq_release_instance(), a single vchi_disconnect()) leaked.
++	 * The mutex is held only for the short connect, open and shutdown
++	 * calls.
++	 */
++	lmutex_lock(&state->mutex);
+ 
+ 	/* Remove all services */
+ 	status = vchiq_shutdown_internal(state, instance);
 --- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
 +++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
 @@ -99,7 +99,6 @@
@@ -407,3 +535,29 @@
  static device_method_t bcm_vchiq_methods[] = {
  	DEVMETHOD(device_probe,		bcm_vchiq_probe),
  	DEVMETHOD(device_attach,	bcm_vchiq_attach),
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_shim.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_shim.c
+@@ -700,6 +700,23 @@
+ 		if (status == VCHIQ_SUCCESS) {
+ 			service_free(service);
+ 			service = NULL;
++		} else if (status != VCHIQ_RETRY) {
++			/*
++			 * A close that was interrupted (VCHIQ_RETRY) and
++			 * then repeated finds the service already gone and
++			 * fails: the vchiq service no longer exists, nothing
++			 * can call back, and this structure would leak.  A
++			 * service that still exists stays with its owner.
++			 */
++			VCHIQ_SERVICE_T *vchiqService =
++				find_service_by_handle(service->handle);
++
++			if (vchiqService != NULL)
++				unlock_service(vchiqService);
++			else {
++				service_free(service);
++				service = NULL;
++			}
+ 		}
+ 
+ 		ret = vchiq_status_to_vchi(status);

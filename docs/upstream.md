@@ -7,7 +7,7 @@ Marks as in [background.md](background.md). Sources: the FreeBSD git history (co
 - `sys/conf/files.arm64` lists the VCHIQ files as `optional vchiq soc_brcm_bcm2837 fdt` and `bcm2835_audio.c` as `optional sound vchiq fdt`, each with `-DUSE_VCHIQ_ARM -D__VCCOREVER__=0x04000000 -I$S/contrib/vchiq`; `vchiq_2835_arm.c` and `vchiq_arm.c` add `-Wno-unused`. `driver/vchiq.mk` uses these flags.
 - `vchiq` has no `conf/options` entry: the kernel line would be `device vchiq`. No file under `sys/arm64/conf/` names it, `std.broadcom` included; `sys/modules/` has no directory for it.
 - The armv7 side (`files.bcm283x`, `sys/arm/conf/GENERIC`) has `device vchiq`.
-- Stock detach of `vchiq` tears down the interrupt and memory under the running firmware, and stock `bcm2835_audio` detach releases a closed service a second time; 0003 handles both.
+- Stock detach of `vchiq` tears down the interrupt and memory under the running firmware, and stock `bcm2835_audio` detach releases a closed service a second time; 0003 handles both, and also frees the shim service after a retried close, keeps `vchiq_shutdown` from returning retry with the instance kept, publishes the audio service handle after the open, and corrects the `freebuffer` sysctl description.
 
 ## History
 
