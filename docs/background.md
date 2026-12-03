@@ -41,7 +41,7 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 
 ## What is not known
 
-- Bulk transfers (pagelists) are not used by the audio driver; whether they work after 0004 is **[U]** (check: `tools/bulk-test.sh probe`, then `-p full -r 2 run` and `abort`, on the Pi 4 with modules built from this tree).
+- Bulk transfers (pagelists) are not used by the audio driver; after 0004 they work on the Zero 2 W **[M]** (section "Bulk transfers (0004)"); on the Pi 4 **[U]** (check: `tools/bulk-test.sh probe`, then `-p full -r 2 run` and `abort`, with modules built from this tree).
 - Whether the stock firmware offers the `echo` test service that `bulk-test` talks to **[U]** (check: `tools/bulk-test.sh probe`; the protocol is read in the vendor's BSD-licensed `vchiq_test.c`/`.h` **[R]**). Without it no bulk round trip can be made without extra hardware.
 - HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
 - The Zero 2 W **[U]** (check: the same load; its node matches, see above).
@@ -64,9 +64,9 @@ Read in `vchiq_kmod.c` **[R]**; built with `-Werror` and played on the Pi 4 **[M
 
 ## Bulk transfers (0004)
 
-Read in `vchiq_2835_arm.c`, `vchiq_core.c` and `compat/vchi_bsd.h` after 0004 **[R]**; built for arm64 and armv7 **[M]**, not run on a board.
+Read in `vchiq_2835_arm.c`, `vchiq_core.c` and `compat/vchi_bsd.h` after 0004 **[R]**; built for arm64 and armv7 **[M]**. Run on the Zero 2 W **[M]**: `bulk-test.sh -p quick run` 40 of 40, `-p full -r 2 run` 336 of 336, `-a 5 abort` 5 of 5, `cycle-test.sh -n 20 cycles` 20 of 20, no `cannot load DMA map` in dmesg. The Pi 4 is not covered by this run.
 
-- User pages go through one busdma tag with lowaddr `0x3fffffff`, one segment per page; pages above 1 GiB are bounced, and the pagelist holds only bus addresses returned by busdma.
+- User pages go through one busdma tag with lowaddr `0x3fffffff`, `maxsegsz` and `boundary` of one page, so one segment per page; pages above 1 GiB are bounced, and the pagelist holds only bus addresses returned by busdma.
 - Cache maintenance is `bus_dmamap_sync` on kernel mappings, not on the user address; a receive also syncs before the transfer so a bounce page copied back in full does not carry stale data to the user.
 - Error paths free busdma memory with `bus_dmamem_free`; transmit pages are unheld at completion; a zero-byte completion no longer leaks the pagelist.
 - A bulk is at most 16 MiB; the shared bounce pool can grow to 4096 pages (`MAX_BPAGES` in `arm64/arm64/busdma_bounce.c`).
@@ -74,6 +74,8 @@ Read in `vchiq_2835_arm.c`, `vchiq_core.c` and `compat/vchi_bsd.h` after 0004 **
 - An aborted bulk is released: `abort_outstanding_bulks` clears `remote_data` only on the master side; on our side (slave) it holds the `BULKINFO_T`, which `vchiq_complete_bulk` frees once and then clears, so abort and normal completion cannot free it twice.
 - The tail fragment of a short receive goes to the page where the data end, `pages[(offset + actual) / PAGE_SIZE]`, not to the last page of the pagelist; for `actual == length` the index is the same as before. That the firmware writes the tail relative to `actual` is **[U]** (check: a short echo with data ending on an earlier page).
 - Held user pages are wired (`vm_page_unhold_pages` is `vm_page_unwire`, `vm_page.c`), so a leak shows in "pages wired down" **[R]**. Which pages lie above 1 GiB cannot be chosen from userland; a growing `total_bounced` of the busdma zone with lowaddr `0x3fffffff` (`hw.busdma.zone1` on the Pi 4 **[M]**) shows bouncing, but that zone is shared with other devices.
+- Why the boundary: `_bus_dmamap_addseg` (`sys/kern/subr_busdma_bounce.c`, lines 478-481) merges a chunk into the previous segment when the physical addresses are adjacent, the sum fits `maxsegsz` and no boundary is crossed **[R]**. With `maxsegsz` of one page and no boundary, a buffer of at most one page that straddles two physically adjacent pages (offset + size <= 4096 + offset, e.g. 61 bytes at 4093, or 4096 at offset 3) came back as one segment; the callback expected two and failed with `EFBIG` **[R]**. Measured before the fix on the Zero 2 W: 31 of 40 quick cases, the 9 failing ones exactly of that shape, `cannot load DMA map for bulk data (27)` **[M]**. A buffer larger than one page never merges, because each following segment is a full page. The boundary of `PAGE_SIZE` makes `vm_addr_bound_ok` refuse the merge **[R]**; 40 of 40 afterwards **[M]**. The arithmetic lives in busdma, not in this repository, so there is no host test; the on-board quick profile covers the shapes.
+- Wired growth **[M]**: about 13 MB after probe and 16.6 MB (+4260 pages) after the first run, not returned until reboot. It is the busdma bounce pool, not a leak: `bounce_bus_dmamap_create` adds up to `atop(maxsize) + 1` pages, capped by `MAX_BPAGES` 4096 (`busdma_bounce.c` 430-440), with `contigmalloc`; they are only added to the zone (`total_bpages++`, `subr_busdma_bounce.c:299`) and no code removes them, even after the tag is destroyed **[R]**. `hw.busdma.zone1.total_bpages` stays 4096 across further runs **[M]**. The size follows `VCHIQ_BULK_MAXSIZE` (16 MiB); a smaller maximum would shrink the reservation. `bulk-test.sh` therefore fails its wired check on the first run after boot (+4260 against 64); a warm-up run before the snapshot is **[U]** as the fix (not done). Later wired changes of +40 to +2000 pages between runs were not tied to the pool **[U]** (check: `memsnap.sh` around an idle interval).
 
 ## Known faults in the patched code
 

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **0004 bulk transfers across a page boundary**: the data busdma tag now has a boundary of one page. Without it busdma merged the two segments of a buffer of at most one page spanning two adjacent pages, the pagelist callback saw one segment instead of two and returned `EFBIG` (`cannot load DMA map for bulk data (27)`, `EIO` to userland). Zero 2 W: `bulk-test.sh -p quick run` 31 of 40 before, 40 of 40 after; `-p full -r 2` 336 of 336, `abort` 5 of 5, `cycle-test.sh -n 20 cycles` 20 of 20.
+
 ### Added
 - `make all install deinstall` at the top: modules to `/boot/modules` (with `kldxref`), manual pages to `/usr/local/share/man/man4`, `DESTDIR` honoured; checked into a staging directory on the Pi 4.
 - `man/vchiq.4`, `man/bcm2835_audio.4`: loading, hardware, sysctls, unload behaviour, limits; `mandoc -T lint -W warning` clean.
