@@ -459,7 +459,7 @@
  	return 0;
 --- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
 +++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
-@@ -130,8 +130,14 @@
+@@ -130,8 +130,16 @@
  	vchiq_log_trace(vchiq_core_log_level,
  		"%s(%p) called", __func__, instance);
  
@@ -470,7 +470,9 @@
 +	 * and keep the instance, which the callers that do not retry
 +	 * (vchiq_release_instance(), a single vchi_disconnect()) leaked.
 +	 * The mutex is held only for the short connect, open and shutdown
-+	 * calls.
++	 * calls.  A service whose removal a signal interrupted still makes
++	 * vchiq_shutdown_internal() return VCHIQ_RETRY; the instance is
++	 * then kept for the next call.
 +	 */
 +	lmutex_lock(&state->mutex);
  
@@ -561,3 +563,31 @@
  		}
  
  		ret = vchiq_status_to_vchi(status);
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_core.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_core.c
+@@ -3096,14 +3096,23 @@
+ vchiq_shutdown_internal(VCHIQ_STATE_T *state, VCHIQ_INSTANCE_T instance)
+ {
+ 	VCHIQ_SERVICE_T *service;
++	VCHIQ_STATUS_T status;
+ 	int i;
+ 
+-	/* Find all services registered to this client and enable them. */
++	/* Find all services registered to this client and remove them. */
+ 	i = 0;
+ 	while ((service = next_service_by_instance(state, instance,
+ 		&i)) !=	NULL) {
+-		(void)vchiq_remove_service(service->handle);
++		status = vchiq_remove_service(service->handle);
+ 		unlock_service(service);
++		/*
++		 * A signal interrupted the wait for the removal, which goes
++		 * on in the slot handler thread.  The service still points
++		 * to the instance, so the caller must keep the instance and
++		 * call again; other failures mean the service is gone.
++		 */
++		if (status == VCHIQ_RETRY)
++			return VCHIQ_RETRY;
+ 	}
+ 
+ 	return VCHIQ_SUCCESS;
