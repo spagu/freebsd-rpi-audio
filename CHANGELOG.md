@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - `tools/memsnap.sh`: `vmstat -m` on FreeBSD 15.1 arm64 prints Memory in bytes without a `K` **[M]** (Zero 2 W, e.g. `VCHI 7 3968 499 64,256,512,1024`), so no malloc type matched and the leak verdict judged only wired pages. Memory is now read as bytes, with an optional `K` (older format, times 1024); the bytes column stays in bytes. Host test 16 of 16 (was 11), cases in `tests/memsnap-test-formats.sh`.
 - `tools/cycle-test.sh leak`: default warm-up raised from 3 to 5 cycles (`-w` unchanged). On a cold board the first 100 reloads wired +292 pages and later 100 only +30 (first-use settling; idle and play-only controls flat) **[M]**, so the default limit of 64 failed a healthy board. Host test 33 of 33 (was 31).
+- **0004 bulk transfers across a page boundary**: the data busdma tag now has a boundary of one page. Without it busdma merged the two segments of a buffer of at most one page spanning two adjacent pages, the pagelist callback saw one segment instead of two and returned `EFBIG` (`cannot load DMA map for bulk data (27)`, `EIO` to userland). Zero 2 W: `bulk-test.sh -p quick run` 31 of 40 before, 40 of 40 after; `-p full -r 2` 336 of 336, `abort` 5 of 5, `cycle-test.sh -n 20 cycles` 20 of 20.
 
 ### Added
 - `make all install deinstall` at the top: modules to `/boot/modules` (with `kldxref`), manual pages to `/usr/local/share/man/man4`, `DESTDIR` honoured; checked into a staging directory on the Pi 4.

@@ -89,13 +89,13 @@
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
 +	/*
-+	 * Bulk data: pages above lowaddr are bounced, one segment per
-+	 * page (maxsegsz), and a bounce page keeps the page offset of the
-+	 * data so that only the first page of a bulk starts at an offset.
++	 * Bulk data: pages above lowaddr are bounced and a bounce page
++	 * keeps the page offset of the data.  The boundary gives one
++	 * segment per page: without it busdma merges two adjacent pages.
 +	 */
 +	err = bus_dma_tag_create(
 +	    NULL,
-+	    1, 0,			/* alignment, boundary */
++	    1, PAGE_SIZE,		/* alignment, boundary */
 +	    VCHIQ_DMA_LOWADDR,		/* lowaddr */
 +	    BUS_SPACE_MAXADDR,		/* highaddr */
 +	    NULL, NULL,			/* filter, filterarg */
