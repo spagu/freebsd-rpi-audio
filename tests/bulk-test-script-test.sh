@@ -9,7 +9,7 @@
 #   sh tests/bulk-test-script-test.sh
 #
 # The stubs and helpers are in bulk-test-script-stubs.sh, the cases in
-# bulk-test-script-cases.sh.
+# bulk-test-script-cases.sh and bulk-test-script-cases-warmup.sh.
 
 set -u
 
@@ -23,6 +23,7 @@ passed=0
 
 . "$here/bulk-test-script-stubs.sh"
 . "$here/bulk-test-script-cases.sh"
+. "$here/bulk-test-script-cases-warmup.sh"
 
 for c in case_run_passes case_prints_table_of_matched_types \
     case_bounce_delta case_no_bounce_zone case_options_reach_client \
@@ -30,7 +31,11 @@ for c in case_run_passes case_prints_table_of_matched_types \
     case_wired_shrink_passes case_malloc_leak_fails \
     case_zone_leak_fails case_missing_wired_line_fails case_abort_mode \
     case_abort_leak_fails case_probe_mode case_probe_failure \
-    case_missing_client case_bad_arguments; do
+    case_missing_client case_bad_arguments \
+    case_warmup_before_snapshot case_warmup_hides_pool_growth \
+    case_warmup_disabled case_warmup_count case_warmup_abort \
+    case_warmup_probe_none case_warmup_failure_not_counted \
+    case_pool_line case_pool_line_absent case_warmup_bad_count; do
 	run_case "$c"
 done
 
