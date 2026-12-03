@@ -7,6 +7,10 @@
 
 SYSDIR?=	/usr/src/sys
 
+# make install puts the modules in /boot/modules (DESTDIR is honoured), not
+# in /boot/kernel, which belongs to the base system.
+KMODDIR?=	/boot/modules
+
 VCHIQ_TOP=	${.CURDIR:H:H}
 VCHIQ_SRC=	${.CURDIR:H}/src/sys
 

@@ -1,0 +1,159 @@
+.\" Manual page for the bcm2835_audio module built by this repository.
+.Dd December 3, 2026
+.Dt BCM2835_AUDIO 4
+.Os
+.Sh NAME
+.Nm bcm2835_audio
+.Nd audio output of Raspberry Pi boards through the VideoCore firmware
+.Sh SYNOPSIS
+To load the driver as a module at boot time, place the following line in
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+bcm2835_audio_load="YES"
+.Ed
+.Pp
+or load it once the local file systems are mounted, with
+.Xr rc.conf 5 :
+.Bd -literal -offset indent
+sysrc kld_list+="bcm2835_audio"
+.Ed
+.Pp
+The module declares a dependency on
+.Xr vchiq 4
+and on
+.Xr sound 4 ,
+and
+.Xr kldload 8
+loads both before it.
+The
+.Pa .ko
+files must be in
+.Pa /boot/modules ,
+where
+.Ic make install
+puts them.
+.Sh DESCRIPTION
+The
+.Nm
+driver provides one
+.Xr pcm 4
+playback device on top of the audio service of the VideoCore firmware.
+It attaches to the
+.Xr vchiq 4
+device: at load it adds a
+.Li pcm
+child to
+.Li vchiq0 ,
+and it does so once, also when the module is loaded again.
+The device is listed by
+.Pa /dev/sndstat
+as
+.Dq VCHIQ audio .
+.Pp
+The device plays only; it has no record channel.
+It accepts 8000 to 48000 Hz, one or two channels, and the formats
+unsigned and signed 8 bit and unsigned and signed 16 bit little endian.
+A new channel starts at 44100 Hz, signed 16 bit, stereo.
+.Pp
+The volume is set with
+.Xr mixer 8 ;
+it starts at 75.
+.Pp
+The sysctl variables and the pcm unit exist only after the audio service
+has been opened, shortly after attach, so a program that loads the module
+should wait for the variable
+.Va dev.pcm.0.callbacks
+before it uses the device.
+.Sh HARDWARE
+The driver supports the audio output that the firmware offers through
+.Xr vchiq 4 ,
+which is matched on the compatible strings
+.Li broadcom,bcm2835-vchiq ,
+.Li brcm,bcm2835-vchiq ,
+.Li brcm,bcm2836-vchiq
+and
+.Li brcm,bcm2711-vchiq .
+It has been run on the Raspberry Pi 4 Model B, where it plays on the
+analogue jack.
+The Raspberry Pi Zero 2 W has not been run.
+The Raspberry Pi 5 is not supported.
+.Pp
+Output to HDMI is selectable but has not been tried on a monitor.
+.Sh SYSCTL VARIABLES
+These are per unit; the examples use unit 0.
+.Bl -tag -width ".Va dev.pcm.0.freebuffer"
+.It Va dev.pcm.0.dest
+Read and write.
+Where the firmware sends the sound:
+0 automatic, 1 headphones (the jack), 2 HDMI.
+Any other value is refused with
+.Er EINVAL .
+The default is 0.
+.It Va dev.pcm.0.callbacks
+Read only.
+Number of completion callbacks received from the firmware since the module
+was loaded.
+It grows while a stream plays.
+.It Va dev.pcm.0.submitted
+Read only.
+Samples submitted to the firmware by the last play.
+.It Va dev.pcm.0.retrieved
+Read only.
+Samples the firmware reported as played by the last play.
+.It Va dev.pcm.0.underruns
+Read only.
+Number of callback underruns.
+.It Va dev.pcm.0.freebuffer
+Read only.
+Free space in the buffer of the playback channel.
+.It Va dev.pcm.0.starved
+Read only.
+Number of starved conditions of the channel.
+.El
+.Sh FILES
+.Bl -tag -width ".Pa /boot/modules/bcm2835_audio.ko" -compact
+.It Pa /dev/dsp
+the OSS device of the first pcm unit
+.It Pa /dev/sndstat
+lists the device
+.It Pa /boot/modules/bcm2835_audio.ko
+the module, as installed by
+.Ic make install
+.El
+.Sh EXAMPLES
+Send the sound to the jack and check that the device is listed:
+.Bd -literal -offset indent
+sysctl dev.pcm.0.dest=1
+cat /dev/sndstat
+.Ed
+.Sh DIAGNOSTICS
+With
+.Va boot_verbose
+set (see
+.Xr loader.conf 5 )
+the driver prints
+.Dq destination set to ...
+when
+.Va dev.pcm.0.dest
+changes.
+.Sh SEE ALSO
+.Xr pcm 4 ,
+.Xr sound 4 ,
+.Xr vchiq 4 ,
+.Xr loader.conf 5 ,
+.Xr rc.conf 5 ,
+.Xr kldload 8 ,
+.Xr mixer 8
+.Sh HISTORY
+The code is
+.Pa sys/arm/broadcom/bcm2835/bcm2835_audio.c
+of the
+.Fx
+source tree.
+This module builds it from that tree, with the patches of this repository
+applied, so that it loads on a kernel that does not contain it.
+.Sh BUGS
+Unloading works, also while a stream plays; the player then ends with an
+error.
+If the service cannot be closed because the unloading process received a
+signal, the callback of the service can run on freed memory.
