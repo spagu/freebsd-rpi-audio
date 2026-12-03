@@ -6,19 +6,29 @@
 cat > "$work/client" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$STUB_DIR/client.args"
-echo after > "$STUB_DIR/phase"
+# A call before the first snapshot is the warm-up: it leaves the phase alone.
+if [ -f "$STUB_DIR/snapped" ]; then
+	echo "measured $*" >> "$STUB_DIR/client.order"
+	echo after > "$STUB_DIR/phase"
+else
+	echo "warm $*" >> "$STUB_DIR/client.order"
+fi
 exit "$(cat "$STUB_DIR/client.rc")"
 EOF
 cat > "$work/vmstat" <<'EOF'
 #!/bin/sh
 phase=$(cat "$STUB_DIR/phase")
+touch "$STUB_DIR/snapped"
 cat "$STUB_DIR/vmstat$1.$phase" 2>/dev/null
 exit 0
 EOF
 cat > "$work/sysctl" <<'EOF'
 #!/bin/sh
 phase=$(cat "$STUB_DIR/phase")
-if [ "$1" = "-n" ]; then
+if [ "$1" = "-n" ] && [ "${2##*.}" = total_bpages ]; then
+	[ -f "$STUB_DIR/nobpages" ] && exit 1
+	echo "$(cat "$STUB_DIR/bpages.$phase")"
+elif [ "$1" = "-n" ]; then
 	echo "$(cat "$STUB_DIR/bounced.$phase")"
 elif [ -f "$STUB_DIR/nozone" ]; then
 	echo "hw.busdma.zone0.lowaddr: 0xffffffff"
@@ -46,6 +56,7 @@ setup() {
 		printf 'vcpagelist 0 0K 12 64\nVCHI 7 3K 107 64\nfoo 1 1K 1 1\n' > "$STUB_DIR/vmstat-m.$ph"
 		printf 'vchiq_zone:  64, 0, 2, 5, 100, 0, 0\n' > "$STUB_DIR/vmstat-z.$ph"
 		echo 10 > "$STUB_DIR/bounced.$ph"
+		echo 4096 > "$STUB_DIR/bpages.$ph"
 	done
 }
 

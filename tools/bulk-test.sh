@@ -21,6 +21,14 @@
 # -t seconds  limit of one transfer (default 10)
 # -x          transmit only, no echo
 # -w pages    growth of wired pages allowed after the run (default 64)
+# -c warmups  unmeasured warm-up runs before the first snapshot (default 1,
+#             0 switches them off); run mode warms up with one quick run,
+#             abort mode with one abort round, probe mode not at all
+#
+# Why a warm-up: the first bulk transfer after boot makes busdma grow its
+# bounce pool once (up to 4096 pages, never freed), which shows as thousands
+# of wired pages and is not a leak.  The warm-up takes that growth before
+# the memory is measured.  Its result is printed and not counted.
 #
 # After the client ends, memSnapshot and memCompare (tools/memsnap.sh) judge
 # the memory: no malloc type or UMA zone whose name matches "vchi" or
@@ -45,7 +53,7 @@ sysctl=${SYSCTL:-sysctl}
 sleep=${SLEEP:-sleep}
 
 usage() {
-	echo "usage: bulk-test.sh [-p quick|full] [-r repeat] [-a rounds] [-s name] [-t seconds] [-x] [-w pages] run|abort|probe" >&2
+	echo "usage: bulk-test.sh [-p quick|full] [-r repeat] [-a rounds] [-s name] [-t seconds] [-x] [-w pages] [-c warmups] run|abort|probe" >&2
 	exit 64
 }
 
@@ -56,8 +64,9 @@ service=echo
 timeout=10
 txOnly=
 allowance=64
+warmups=1
 
-while getopts p:r:a:s:t:xw: opt; do
+while getopts p:r:a:s:t:xw:c: opt; do
 	case $opt in
 	p) profile=$OPTARG ;;
 	r) repeat=$OPTARG ;;
@@ -66,6 +75,7 @@ while getopts p:r:a:s:t:xw: opt; do
 	t) timeout=$OPTARG ;;
 	x) txOnly=-x ;;
 	w) allowance=$OPTARG ;;
+	c) warmups=$OPTARG ;;
 	*) usage ;;
 	esac
 done
@@ -86,6 +96,9 @@ for n in "$repeat" "$rounds" "$timeout"; do
 	'' | 0 | *[!0-9]*) usage ;;
 	esac
 done
+case $warmups in
+'' | *[!0-9]*) usage ;;
+esac
 case $allowance in
 '' | *[!0-9]*) usage ;;
 esac
@@ -116,13 +129,41 @@ step() {
 	fi
 }
 
-# bounced: pages bounced so far in the busdma zone below 1 GiB, 0 without one.
-bounced() {
+# zoneCounter NAME: counter NAME of the busdma zone below 1 GiB, empty
+# without the zone or the counter.
+zoneCounter() {
 	zone=$($sysctl hw.busdma 2>/dev/null |
 	    awk '/\.lowaddr: 0x3fffffff$/ { sub(/\.lowaddr.*/, ""); print; exit }')
-	count=0
-	[ -n "$zone" ] && count=$($sysctl -n "$zone.total_bounced" 2>/dev/null)
+	[ -n "$zone" ] && $sysctl -n "$zone.$1" 2>/dev/null
+}
+
+# bounced: pages bounced so far in that zone, 0 without one.
+bounced() {
+	count=$(zoneCounter total_bounced)
 	echo "${count:-0}"
+}
+
+# warmUp: unmeasured client runs that let busdma grow its bounce pool.
+warmUp() {
+	[ "$mode" = probe ] && return 0
+	[ "$warmups" -eq 0 ] && return 0
+	case $mode in
+	run) warmArgs="-m run -p quick -r 1" ;;
+	abort) warmArgs="-m abort -a 1" ;;
+	esac
+	i=0
+	failed=0
+	while [ $i -lt "$warmups" ]; do
+		i=$((i + 1))
+		# shellcheck disable=SC2086
+		"$bulktest" $warmArgs -s "$service" -t "$timeout" $txOnly >/dev/null 2>&1 ||
+		    failed=1
+	done
+	if [ $failed -eq 0 ]; then
+		echo "warm-up $warmups of $warmups: ok"
+	else
+		echo "warm-up $warmups of $warmups: failed"
+	fi
 }
 
 case $mode in
@@ -130,19 +171,24 @@ run) args="-m run -p $profile -r $repeat" rounds=$repeat ;;
 abort) args="-m abort -a $rounds" ;;
 probe) args="-m probe" ;;
 esac
+warmUp
 beforeBounced=$(bounced)
+beforePool=$(zoneCounter total_bpages)
 step "memory snapshot before" memSnapshot "$work/before" "$pattern"
 # shellcheck disable=SC2086
 step "client $mode" "$bulktest" $args -s "$service" -t "$timeout" $txOnly
 $sleep 1
 step "memory snapshot after" memSnapshot "$work/after" "$pattern"
 afterBounced=$(bounced)
+afterPool=$(zoneCounter total_bpages)
 
 if [ "$mode" != probe ]; then
 	step "memory returned" memCompare "$work/before" "$work/after" \
 	    "$allowance" "$rounds" "$rounds"
 fi
 echo "bounce pages used in the 1 GiB zone: $((afterBounced - beforeBounced))"
+[ -n "$beforePool" ] && [ -n "$afterPool" ] &&
+    echo "bounce pool pages of the 1 GiB zone: $beforePool before, $afterPool after"
 
 echo "$mode: $passed of $total passed"
 [ $passed -eq $total ]
