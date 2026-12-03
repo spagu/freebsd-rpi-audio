@@ -37,6 +37,12 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 
 ## What is not known
 
+- Bulk transfers (pagelists) are not used by the audio driver; whether they work after 0004 is **[U]** (check: a `/dev/vchiq` client that queues bulk transmit and receive with buffers above 1 GiB and unaligned start and length, comparing the data and the wired page count in `vmstat -s`).
+- HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
+- The Zero 2 W **[U]** (check: the same load; its node is `brcm,bcm2836-vchiq`, now in the table).
+- 0003 and 0004 on the board **[U]**: built with `-Werror` for arm64 and armv7 **[M]**, not loaded yet.
+- Why the code is left out of GENERIC **[U]** (check: commit history of `files.arm64` and the mailing list).
+
 ## Faults fixed in 0001
 
 Read in `vchiq_kmod.c` **[R]**; built with `-Werror` and played on the Pi 4 **[M]**.
@@ -44,15 +50,25 @@ Read in `vchiq_kmod.c` **[R]**; built with `-Werror` and played on the Pi 4 **[M
 - **Barriers in `remote_event_signal`**: `wmb()` before `fired = 1`, a full-system `dsb(sy)` between writing `fired` and reading `armed` (the mirror of `remote_event_wait`), and `rmb()` after reading the doorbell in the interrupt handler.
 - **Attach order**: the softc pointer and mutex exist before the interrupt handler; the handler polls only once `local->initialised` is set, the last step of `vchiq_init_state()`; a failed `vchiq_init()` fails the attach and releases the interrupt and both resources (before, a failure leaked the memory resource).
 
+## Unloading (0003)
+
+- **`vchiq` cannot be unloaded, by design** **[R]** (`vchiq_kmod.c`, `vchiq_2835_arm.c`, `vchiq_core.c`, `vchiq_arm.c`): the firmware gets the slot address over the mailbox and there is no message to take it back; the slot, recycle, sync and keepalive threads loop forever and cannot be stopped. Detach returns `EBUSY`, so `kldunload vchiq` fails with "Device busy" and nothing is torn down **[R]** (`kern/subr_bus.c`, `kern/kern_linker.c`); on the board **[U]**. Removing `vchiq` takes a reboot.
+- **`bcm2835_audio` unload** **[R]** (`bcm2835_audio.c` after 0003): the worker stops when idle and stops a running stream; the VCHI service is closed before `pcm_unregister`; a closed service handle is no longer released a second time; a reload reuses the existing `pcm` child instead of adding another. Before 0003 the first unload hung on the idle worker **[R]**. Reliability over 20 cycles is **[U]** (check: 20 unload/load cycles with `tools/play-test.sh`).
+
+## Bulk transfers (0004)
+
+Read in `vchiq_2835_arm.c` and `compat/vchi_bsd.h` after 0004 **[R]**; not run on a board.
+
+- User pages go through one busdma tag with lowaddr `0x3fffffff`, one segment per page; pages above 1 GiB are bounced, and the pagelist holds only bus addresses returned by busdma.
+- Cache maintenance is `bus_dmamap_sync` on kernel mappings, not on the user address; a receive also syncs before the transfer so a bounce page copied back in full does not carry stale data to the user.
+- Error paths free busdma memory with `bus_dmamem_free`; transmit pages are unheld at completion; a zero-byte completion no longer leaks the pagelist.
+- A bulk is at most 16 MiB; the shared bounce pool can grow to 4096 pages (`MAX_BPAGES` in `arm64/arm64/busdma_bounce.c`).
+- `smp_mb` is `mb()` (`dmb sy`); `msecs_to_jiffies` converts milliseconds through `tvtohz`.
+
 ## Known faults in the patched code
 
-Read in the sources after 0001 and 0002 **[R]**; none of them stopped the sound on the Pi 4.
+Read in the sources after 0001 to 0004 **[R]**; none of them affects playback on the Pi 4 so far.
 
-- **Unloading `vchiq` is unsafe**: detach frees the slot memory while the kernel threads run and the firmware still writes there, and it does not detach `pcm0`. Do not `kldunload vchiq` until detach refuses with `EBUSY` or is made complete.
-- **Bulk transfers** (used by `/dev/vchiq` clients, not by audio): user pages above 1 GiB are passed to the firmware unmapped on the Pi 4; cache maintenance runs on the user address; `free()` on busdma memory in error paths; transmit pages stay wired.
-- `smp_mb` is `dmb st` on arm64; `msecs_to_jiffies` makes timeouts 1000 times too short.
-
-- Bulk transfers (pagelists) are not used by the audio driver and are untested **[U]**.
-- HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
-- The Zero 2 W **[U]** (check: the same load; its node is `brcm,bcm2836-vchiq`, now in the table).
-- Why the code is left out of GENERIC **[U]** (check: commit history of `files.arm64` and the mailing list).
+- `abort_outstanding_bulks` (`vchiq_core.c`) clears `remote_data` of an aborted bulk, so its pages stay held and its DMA memory leaks; whether this happens in practice is **[U]** (check: close a service with a pending bulk and watch the wired count).
+- The tail-fragment offset in `free_pagelist` is unchanged and unverified for short transfers.
+- `bcm2835_audio`: if `vchi_service_close` returns retry because the unloading process got a signal, the service stays open and its callback can run on freed memory; if `delayed_init` fails before `pcm_init`, detach dereferences a NULL softc; `vchi_disconnect` is called even when `vchi_initialise` failed.

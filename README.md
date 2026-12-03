@@ -15,7 +15,14 @@ This repository is to make that code loadable on stock GENERIC, with no kernel r
 
 ## State
 
-The in-tree VCHIQ code was written for 32-bit arm and does not build on arm64. Two patches in [patches/](patches/) port it: shared-memory structures without pointers, 32-bit pagelists, arm64 barriers and cache maintenance, and audio messages with the 20-byte layout the firmware expects. With them both modules build with `-Werror` and play sound on the Pi 4.
+The in-tree VCHIQ code was written for 32-bit arm and does not build on arm64. The patches in [patches/](patches/) port it and fix it, applied in order:
+
+- **0001**: shared-memory structures without pointers, 32-bit pagelists, arm64 barriers and cache maintenance, safe attach order.
+- **0002**: audio messages with the 20-byte layout the firmware expects.
+- **0003**: `vchiq` refuses to unload (the firmware keeps its memory; a reboot removes it); `bcm2835_audio` unloads cleanly.
+- **0004**: bulk transfers through busdma below 1 GiB.
+
+With them both modules build with `-Werror` for arm64 and armv7, and 0001 with 0002 play sound on the Pi 4; 0003 and 0004 are not yet run on a board.
 
 | Board | Sound outputs | With these modules |
 | --- | --- | --- |
@@ -32,6 +39,16 @@ cd driver && make SYSDIR=/usr/src/sys
 kldload ./vchiq/vchiq.ko ./bcm2835_audio/bcm2835_audio.ko
 sysctl dev.pcm.0.dest=1        # 0 auto, 1 headphone jack, 2 HDMI
 ```
+
+Test playback (build the player first):
+
+```sh
+cc -O2 -o tools/melody tools/melody.c tools/melody-synth.c -lm
+sh tools/play-test.sh -o jack   # tone, then compares the dev.pcm.0 counters
+sh tools/play-test.sh -l        # tone and tune, for listening
+```
+
+Do not `kldunload vchiq`: it refuses with "Device busy" after 0003; `bcm2835_audio` can be unloaded.
 
 `make` copies the needed files out of `SYSDIR` into `driver/src` and applies `patches/*.patch` there; `SYSDIR` is not changed. Host tests: `make test`.
 

@@ -4,7 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `tools/melody.c`, `tools/melody-synth.c`: a tone or a short original tune on an OSS device (`melody [-d device] tone [hz] [seconds]`, `melody [-d device] tune`); S16_LE, 2 channels, 48000 Hz.
+- `tools/play-test.sh`: plays on the board and compares the `dev.pcm.<unit>` counters before and after; fails when the player fails or no completions arrive; `-o jack|hdmi|auto` sets `dest`; `-l` plays tone and tune for listening.
+- Host tests `tests/melody-test.c` (42 cases, 100 % of the lines of `melody-synth.c`) and `tests/play-test-test.sh` (17 cases), run by `make test`.
+
 ### Fixed
+- `patches/0003-vchiq-detach.patch`: `vchiq` refuses detach with `EBUSY`, so `kldunload vchiq` fails instead of freeing slot memory the firmware and kernel threads still use. `bcm2835_audio` detach no longer hangs on an idle worker, stops playback and closes the VCHI service before the channels go away, no longer releases a freed service handle, and does not add a second `pcm` child on reload.
+- `patches/0004-vchiq-bulk.patch`: bulk transfers give the VideoCore only busdma addresses below 1 GiB (bouncing pages above it), cache maintenance runs through `bus_dmamap_sync` on kernel mappings, error paths free busdma memory with busdma, transmit pages are released; `smp_mb` is a full barrier and `msecs_to_jiffies` counts milliseconds. Built for arm64 and armv7, not run on a board.
 - `patches/0001-vchiq-arm64.patch`: barriers in `remote_event_signal` (`wmb()` before `fired`, `dsb(sy)` before reading `armed`) and `rmb()` after the doorbell read; attach sets up the softc and mutex before the interrupt, ignores doorbells before the shared state is initialised, and fails cleanly when `vchiq_init()` fails. Pi 4: tone and melody heard on the jack, 0 underruns.
 
 ### Added
