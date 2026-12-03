@@ -16,6 +16,8 @@ test:
 	sh tests/cycle-test-test.sh
 	sh tests/memsnap-test.sh
 	sh tests/boot-check-test.sh
+	sh tests/bulk-test-test.sh
+	sh tests/bulk-test-script-test.sh
 
 all install deinstall clean:
 	cd driver && ${MAKE} $@
