@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `patches/0001-vchiq-arm64.patch`: barriers in `remote_event_signal` (`wmb()` before `fired`, `dsb(sy)` before reading `armed`) and `rmb()` after the doorbell read; attach sets up the softc and mutex before the interrupt, ignores doorbells before the shared state is initialised, and fails cleanly when `vchiq_init()` fails. Pi 4: tone and melody heard on the jack, 0 underruns.
+
 ### Added
 - `driver/`: Makefiles for `vchiq.ko` and `bcm2835_audio.ko`, built from the FreeBSD tree in `SYSDIR` with the flags of `files.arm64`.
 - `tools/prepare-src.sh`: copies the sources out of `SYSDIR` and applies `patches/`; rebuilds the copy only when the tree, a patch or the script changes. Host tests in `tests/prepare-src-test.sh` (`make test`, 11 of 11).

@@ -1085,8 +1085,40 @@
  	{"brcm,bcm2711-vchiq",		UPSTREAM_DTB},
  	{NULL,				0}
  };
-@@ -125,7 +128,7 @@
- 		has completed */
+@@ -111,7 +114,15 @@
+ 	/* Read (and clear) the doorbell */
+ 	status = vchiq_read_4(0x40);
+ 
+-	if (status & 0x4) {  /* Was the doorbell rung? */
++	/*
++	 * A stale doorbell can arrive before vchiq_init_state() has set up
++	 * the shared state and its semaphores; local->initialised is its
++	 * last step, and it comes before the slots go to the firmware.
++	 */
++	if ((status & 0x4) && state->local != NULL &&
++	    state->local->initialised) {
++		/* The firmware's writes to the events are older than the doorbell. */
++		rmb();
+ 		remote_event_pollall(state);
+ 	}
+ }
+@@ -119,13 +130,20 @@
+ void
+ remote_event_signal(REMOTE_EVENT_T *event)
+ {
++	/* The writes the event announces must be visible before fired. */
++	wmb();
+ 	event->fired = 1;
+ 
+-	/* The test on the next line also ensures the write on the previous line
+-		has completed */
++	/*
++	 * Store-load order: fired must reach memory before armed is read,
++	 * or both sides can miss the event (remote_event_wait does the
++	 * mirror image).  The VideoCore is outside the inner shareable
++	 * domain, so a full-system dsb.
++	 */
++	vchiq_dsb();
  	if (event->armed) {
  		/* trigger vc interrupt */
 -		dsb();
@@ -1094,6 +1126,86 @@
  		vchiq_write_4(0x48, 0);
  	}
  }
+@@ -147,11 +165,12 @@
+ 	struct bcm_vchiq_softc *sc = device_get_softc(dev);
+ 	phandle_t node;
+ 	pcell_t cell;
+-	int rid = 0;
++	int rid, err;
+ 
+ 	if (bcm_vchiq_sc != NULL)
+ 		return (EINVAL);
+ 
++	rid = 0;
+ 	sc->mem_res = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &rid, RF_ACTIVE);
+ 	if (sc->mem_res == NULL) {
+ 		device_printf(dev, "could not allocate memory resource\n");
+@@ -165,7 +184,8 @@
+ 	sc->irq_res = bus_alloc_resource_any(dev, SYS_RES_IRQ, &rid, RF_ACTIVE);
+ 	if (sc->irq_res == NULL) {
+ 		device_printf(dev, "could not allocate interrupt resource\n");
+-		return (ENXIO);
++		err = ENXIO;
++		goto fail_mem;
+ 	}
+ 
+ 	if (ofw_bus_search_compatible(dev, compat_data)->ocd_data == UPSTREAM_DTB)
+@@ -177,25 +197,47 @@
+ 
+ 	vchiq_core_initialize();
+ 
+-	/* Setup and enable the timer */
++	/*
++	 * The interrupt handler reads the doorbell through bcm_vchiq_sc,
++	 * so the softc and its lock exist before the handler is set up.
++	 */
++	mtx_init(&sc->lock, "vchiq", 0, MTX_DEF);
++	bcm_vchiq_sc = sc;
++
++	/*
++	 * The handler goes in before vchiq_init(): that call hands the
++	 * slots to the firmware, which may ring the doorbell at once.
++	 */
+ 	if (bus_setup_intr(dev, sc->irq_res, INTR_TYPE_MISC | INTR_MPSAFE,
+ 			NULL, bcm_vchiq_intr, sc,
+ 			&sc->intr_hl) != 0) {
+-		bus_release_resource(dev, SYS_RES_IRQ, rid,
+-			sc->irq_res);
+ 		device_printf(dev, "Unable to setup the clock irq handler.\n");
+-		return (ENXIO);
++		err = ENXIO;
++		goto fail_lock;
+ 	}
+ 
+-	mtx_init(&sc->lock, "vchiq", 0, MTX_DEF);
+-	bcm_vchiq_sc = sc;
+-
+-	vchiq_init();
++	err = vchiq_init();
++	if (err != 0) {
++		device_printf(dev, "vchiq_init failed: %d\n", err);
++		err = ENXIO;
++		goto fail_intr;
++	}
+ 
+ 	bus_identify_children(dev);
+ 	bus_attach_children(dev);
+ 
+ 	return (0);
++
++fail_intr:
++	bus_teardown_intr(dev, sc->irq_res, sc->intr_hl);
++	sc->intr_hl = NULL;
++fail_lock:
++	bcm_vchiq_sc = NULL;
++	mtx_destroy(&sc->lock);
++	bus_release_resource(dev, SYS_RES_IRQ, 0, sc->irq_res);
++fail_mem:
++	bus_release_resource(dev, SYS_RES_MEMORY, 0, sc->mem_res);
++	return (err);
+ }
+ 
+ static int
 --- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_pagelist.h
 +++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_pagelist.h
 @@ -41,11 +41,12 @@

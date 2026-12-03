@@ -24,6 +24,8 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 - `vchiq0: <BCM2835 VCHIQ> mem 0x7e00b840-0x7e00b87b irq 72 on simplebus0`, then `vchiq: local ver 8 (min 3), remote ver 8.` and `/dev/vchiq` **[M]**.
 - `pcm0: <VCHIQ audio> on vchiq0`; `/dev/sndstat` lists `pcm0: <VCHIQ audio> (play) default` **[M]**.
 - With `dev.pcm.0.dest=1` a 440 Hz tone and then a melody were played; the melody was heard in headphones on the jack **[M]**. Counters after both runs: 2722 completions from the firmware, 1 underrun, no cookie mismatch **[M]**.
+- After the barrier and attach-order changes in 0001 (below), the Pi 4 was rebooted and the new modules loaded; a 5 s 440 Hz tone and then the melody were played on the jack and heard **[M]**. Counters: 529 completions after the tone, 2717 after both, 0 underruns, no cookie mismatch **[M]**. One run each; whether the barriers change the underrun count is **[U]** (check: repeat runs with and without them and compare `dev.pcm.0.underruns`).
+- The jack is output only: `pcm0` is listed as `(play)` **[M]** and the driver has no record channel **[R]** (`bcm2835_audio.c`).
 - This was without `dtparam=audio=on` in `config.txt` **[M]**: the device tree node `bcm2835_audio` is `disabled`, but the driver attaches through `identify`, not the device tree.
 
 ## Why the code did not run on arm64
@@ -33,13 +35,18 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 
 ## What is not known
 
+## Faults fixed in 0001
+
+Read in `vchiq_kmod.c` **[R]**; built with `-Werror` and played on the Pi 4 **[M]**.
+
+- **Barriers in `remote_event_signal`**: `wmb()` before `fired = 1`, a full-system `dsb(sy)` between writing `fired` and reading `armed` (the mirror of `remote_event_wait`), and `rmb()` after reading the doorbell in the interrupt handler.
+- **Attach order**: the softc pointer and mutex exist before the interrupt handler; the handler polls only once `local->initialised` is set, the last step of `vchiq_init_state()`; a failed `vchiq_init()` fails the attach and releases the interrupt and both resources (before, a failure leaked the memory resource).
+
 ## Known faults in the patched code
 
 Read in the sources after 0001 and 0002 **[R]**; none of them stopped the sound on the Pi 4.
 
 - **Unloading `vchiq` is unsafe**: detach frees the slot memory while the kernel threads run and the firmware still writes there, and it does not detach `pcm0`. Do not `kldunload vchiq` until detach refuses with `EBUSY` or is made complete.
-- **Missing barriers in `remote_event_signal`** (`vchiq_kmod.c`): no `wmb()` before `fired = 1` and no full barrier before reading `armed`; no `rmb()` after reading the doorbell. Can lose events on arm64.
-- **Attach order**: the interrupt is set up before the softc pointer and mutex exist; the result of `vchiq_init()` is ignored.
 - **Bulk transfers** (used by `/dev/vchiq` clients, not by audio): user pages above 1 GiB are passed to the firmware unmapped on the Pi 4; cache maintenance runs on the user address; `free()` on busdma memory in error paths; transmit pages stay wired.
 - `smp_mb` is `dmb st` on arm64; `msecs_to_jiffies` makes timeouts 1000 times too short.
 
