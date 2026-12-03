@@ -2,7 +2,7 @@
 
 Goal: a `pcm` device on a Raspberry Pi 4 Model B and a Pi Zero 2 W under FreeBSD 15.1, from modules loaded on stock GENERIC.
 
-State: no code. The facts behind this plan are in [background.md](background.md).
+State: both modules build with `-Werror` on the Pi 4 and play sound on its jack; reload cycles, HDMI and the Zero 2 W are not done. The facts are in [background.md](background.md).
 
 ## Constraints set by the project owner
 

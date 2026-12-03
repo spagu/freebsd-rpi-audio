@@ -1,0 +1,97 @@
+--- a/sys/arm/broadcom/bcm2835/bcm2835_audio.c
++++ b/sys/arm/broadcom/bcm2835/bcm2835_audio.c
+@@ -70,6 +70,13 @@
+ #define VCHIQ_AUDIO_VOLUME_MIN -10239
+ #define VCHIQ_AUDIO_VOLUME(db100) (uint32_t)(-((db100) << 8)/100)
+ 
++/*
++ * Value of the cookie field of WRITE messages; the firmware returns it in
++ * COMPLETE.  A constant, because the 32-bit field cannot carry a pointer
++ * on 64-bit kernels.  The bytes read "BCMA".
++ */
++#define	BCM2835_AUDIO_WRITE_COOKIE	0x42434d41U
++
+ /* dB levels with 5% volume step */
+ static int db_levels[] = {
+ 	VCHIQ_AUDIO_VOLUME_MIN, -4605, -3794, -3218, -2772,
+@@ -213,7 +220,18 @@
+ 			    m.type);
+ 		}
+ 	} else if (m.type == VC_AUDIO_MSG_TYPE_COMPLETE) {
+-		struct bcm2835_audio_chinfo *ch = m.u.complete.cookie;
++		struct bcm2835_audio_chinfo *ch = &sc->pch;
++
++		/*
++		 * The cookie is a 32-bit message field that cannot hold a
++		 * pointer on 64-bit kernels; there is one channel, so it is
++		 * a constant that the firmware echoes back.
++		 */
++		if (m.u.complete.cookie != BCM2835_AUDIO_WRITE_COOKIE) {
++			device_printf(sc->dev, "invalid cookie in COMPLETE: %#x\n",
++			    m.u.complete.cookie);
++			return;
++		}
+ 
+ 		int count = m.u.complete.count & 0xffff;
+ 		int perr = (m.u.complete.count & (1U << 30)) != 0;
+@@ -236,8 +254,9 @@
+ 					device_printf(sc->dev, "available_space == %d, count = %d, perr=%d\n",
+ 					    ch->available_space, count, perr);
+ 					device_printf(sc->dev,
+-					    "retrieved_samples = %lld, submitted_samples = %lld\n",
+-					    ch->retrieved_samples, ch->submitted_samples);
++					    "retrieved_samples = %ju, submitted_samples = %ju\n",
++					    (uintmax_t)ch->retrieved_samples,
++					    (uintmax_t)ch->submitted_samples);
+ 				}
+ 				ch->available_space += count;
+ 				ch->retrieved_samples += count;
+@@ -444,8 +463,8 @@
+ 	m.type = VC_AUDIO_MSG_TYPE_WRITE;
+ 	m.u.write.count = count;
+ 	m.u.write.max_packet = VCHIQ_AUDIO_PACKET_SIZE;
+-	m.u.write.callback = NULL;
+-	m.u.write.cookie = ch;
++	m.u.write.callback = 0;
++	m.u.write.cookie = BCM2835_AUDIO_WRITE_COOKIE;
+ 	m.u.write.silence = 0;
+ 
+ 	ret = vchi_msg_queue(sc->vchi_handle,
+--- a/sys/arm/broadcom/bcm2835/vc_vchi_audioserv_defs.h
++++ b/sys/arm/broadcom/bcm2835/vc_vchi_audioserv_defs.h
+@@ -112,8 +112,8 @@
+ typedef struct
+ {
+ 	uint32_t count; /* in bytes */
+-	void *callback;
+-	void *cookie;
++	uint32_t callback;	/* opaque to VC, echoed in COMPLETE */
++	uint32_t cookie;	/* opaque to VC, echoed in COMPLETE */
+ 	uint16_t silence;
+ 	uint16_t max_packet;
+ } VC_AUDIO_WRITE_T;
+@@ -129,8 +129,8 @@
+ typedef struct
+ {
+ 	int32_t count;  /* Success value */
+-	void *callback;
+-	void *cookie;
++	uint32_t callback;	/* copied from VC_AUDIO_WRITE_T */
++	uint32_t cookie;	/* copied from VC_AUDIO_WRITE_T */
+ } VC_AUDIO_COMPLETE_T;
+ 
+ /* Message header for all messages in HOST->VC direction */
+@@ -151,4 +151,13 @@
+ 	} u;
+ } VC_AUDIO_MSG_T;
+ 
++/*
++ * The VideoCore firmware defines these messages with 32-bit fields only.
++ * Host pointers do not fit into them on 64-bit kernels, so the write
++ * cookies are plain 32-bit values and the sizes are fixed here.
++ */
++_Static_assert(sizeof(VC_AUDIO_WRITE_T) == 16, "VC_AUDIO_WRITE_T size");
++_Static_assert(sizeof(VC_AUDIO_COMPLETE_T) == 12, "VC_AUDIO_COMPLETE_T size");
++_Static_assert(sizeof(VC_AUDIO_MSG_T) == 20, "VC_AUDIO_MSG_T size");
++
+ #endif /* _VC_AUDIO_DEFS_H_ */

@@ -1,11 +1,11 @@
 <h1 align="center">freebsd-rpi-audio</h1>
 
-<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Plan only; no code yet.</b></p>
+<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Sound on the Pi 4 jack works; not yet tested on the Zero 2 W.</b></p>
 
 <p align="center">
   <img alt="FreeBSD 15.1 arm64" src="https://img.shields.io/badge/FreeBSD-15.1%20arm64-AB2B28?style=flat-square&labelColor=1f2328&logo=freebsd&logoColor=white">
   <img alt="Raspberry Pi 4 Model B and Zero 2 W" src="https://img.shields.io/badge/Raspberry%20Pi-4%20B%20%C2%B7%20Zero%202%20W-C51A4A?style=flat-square&labelColor=1f2328&logo=raspberrypi&logoColor=white">
-  <img alt="Status: plan only, no code" src="https://img.shields.io/badge/status-plan%20only%2C%20no%20code-9A6700?style=flat-square&labelColor=1f2328">
+  <img alt="Status: first sound on Pi 4" src="https://img.shields.io/badge/status-first%20sound%20on%20Pi%204-9A6700?style=flat-square&labelColor=1f2328">
   <img alt="Licence BSD-2-Clause" src="https://img.shields.io/badge/licence-BSD--2--Clause-6E7781?style=flat-square&labelColor=1f2328">
 </p>
 
@@ -15,18 +15,31 @@ This repository is to make that code loadable on stock GENERIC, with no kernel r
 
 ## State
 
-Nothing is built and nothing has run. The repository holds the measurement, what the FreeBSD sources say and the plan.
+The in-tree VCHIQ code was written for 32-bit arm and does not build on arm64. Two patches in [patches/](patches/) port it: shared-memory structures without pointers, 32-bit pagelists, arm64 barriers and cache maintenance, and audio messages with the 20-byte layout the firmware expects. With them both modules build with `-Werror` and play sound on the Pi 4.
 
-| Board | Sound outputs | FreeBSD 15.1 GENERIC |
+| Board | Sound outputs | With these modules |
 | --- | --- | --- |
-| Pi 4 Model B | 3.5 mm jack, HDMI | no sound device; the VCHIQ node has no driver |
-| Pi Zero 2 W | HDMI | no sound device; the VCHIQ node has no driver |
+| Pi 4 Model B | 3.5 mm jack, HDMI | `pcm0`, a melody heard on the jack [M]; HDMI not tried |
+| Pi Zero 2 W | HDMI | not tried yet |
 | Pi 5 Model B | HDMI | out of scope: the firmware describes no VCHIQ device there and the board has no jack |
+
+## Build and use
+
+On the board, with the FreeBSD source tree of the running release:
+
+```sh
+cd driver && make SYSDIR=/usr/src/sys
+kldload ./vchiq/vchiq.ko ./bcm2835_audio/bcm2835_audio.ko
+sysctl dev.pcm.0.dest=1        # 0 auto, 1 headphone jack, 2 HDMI
+```
+
+`make` copies the needed files out of `SYSDIR` into `driver/src` and applies `patches/*.patch` there; `SYSDIR` is not changed. Host tests: `make test`.
 
 ## Documents
 
 - [docs/background.md](docs/background.md): what the boards show and what the FreeBSD sources hold.
 - [docs/plan.md](docs/plan.md): steps, constraints, open questions.
+- [patches/](patches/): the changes the FreeBSD sources need, against 15.1.
 
 ## Licence
 

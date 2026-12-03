@@ -1,0 +1,1135 @@
+--- a/sys/contrib/vchiq/interface/compat/vchi_bsd.h
++++ b/sys/contrib/vchiq/interface/compat/vchi_bsd.h
+@@ -428,6 +428,13 @@
+ #define smp_rmb	rmb
+ #define smp_wmb	wmb
+ 
++/* A full barrier before ringing the VideoCore doorbell; arm64 dsb takes an option. */
++#if defined(__aarch64__)
++#define vchiq_dsb()	dsb(sy)
++#else
++#define vchiq_dsb()	dsb()
++#endif
++
+ #define device_print_prettyname(dev)	device_printf((dev), "")
+ 
+ #endif /* __VCHI_BSD_H__ */
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_2835_arm.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_2835_arm.c
+@@ -65,7 +65,23 @@
+ 
+ #define MAX_FRAGMENTS (VCHIQ_NUM_CURRENT_BULKS * 2)
+ 
++/*
++ * The VideoCore sees only the first GiB of memory (dma-ranges of the soc
++ * node), so memory it reads must be below that.
++ */
++#define VCHIQ_DMA_LOWADDR	0x3fffffff
++
++/* The data cache line of the ARM cores; the device tree may override it. */
++#if defined(__aarch64__)
++int g_cache_line_size = 64;
++#else
+ int g_cache_line_size = 32;
++#endif
++
++/* Page pointers kept after the addresses of a pagelist. */
++#define PAGELIST_PAGES(pl, n)						\
++	((vm_page_t *)roundup2((uintptr_t)((pl)->addrs + (n)),		\
++	    sizeof(vm_page_t)))
+ static int g_fragment_size;
+ 
+ typedef struct vchiq_2835_state_struct {
+@@ -145,7 +161,7 @@
+ 	err = bus_dma_tag_create(
+ 	    NULL,
+ 	    PAGE_SIZE, 0,	       /* alignment, boundary */
+-	    BUS_SPACE_MAXADDR_32BIT,    /* lowaddr */
++	    VCHIQ_DMA_LOWADDR,	    /* lowaddr */
+ 	    BUS_SPACE_MAXADDR,	  /* highaddr */
+ 	    NULL, NULL,		 /* filter, filterarg */
+ 	    g_slot_mem_size + frag_mem_size, 1,		/* maxsize, nsegments */
+@@ -171,7 +187,7 @@
+ 		goto failed_load;
+ 	}
+ 
+-	WARN_ON(((int)g_slot_mem & (PAGE_SIZE - 1)) != 0);
++	WARN_ON(((uintptr_t)g_slot_mem & (PAGE_SIZE - 1)) != 0);
+ 
+ 	vchiq_slot_zero = vchiq_init_slots(g_slot_mem, g_slot_mem_size);
+ 	if (!vchiq_slot_zero) {
+@@ -180,7 +196,7 @@
+ 	}
+ 
+ 	vchiq_slot_zero->platform_data[VCHIQ_PLATFORM_FRAGMENTS_OFFSET_IDX] =
+-		(int)g_slot_phys + g_slot_mem_size;
++		(int)(g_slot_phys + g_slot_mem_size);
+ 	vchiq_slot_zero->platform_data[VCHIQ_PLATFORM_FRAGMENTS_COUNT_IDX] =
+ 		MAX_FRAGMENTS;
+ 
+@@ -201,11 +217,11 @@
+ 		goto failed_vchiq_init;
+ 	}
+ 
+-	bcm_mbox_write(BCM2835_MBOX_CHAN_VCHIQ, (unsigned int)g_slot_phys);
++	bcm_mbox_write(BCM2835_MBOX_CHAN_VCHIQ, (uint32_t)g_slot_phys);
+ 
+ 	vchiq_log_info(vchiq_arm_log_level,
+-		"vchiq_init - done (slots %x, phys %x)",
+-		(unsigned int)vchiq_slot_zero, g_slot_phys);
++		"vchiq_init - done (slots %p, phys %jx)",
++		vchiq_slot_zero, (uintmax_t)g_slot_phys);
+ 
+    vchiq_call_connected_callbacks();
+ 
+@@ -397,7 +413,7 @@
+ {
+ 	PAGELIST_T *pagelist;
+ 	vm_page_t* pages;
+-	unsigned long *addrs;
++	uint32_t *addrs;
+ 	unsigned int num_pages, i;
+ 	vm_offset_t offset;
+ 	int pagelist_size;
+@@ -405,7 +421,9 @@
+ 	int run, addridx, actual_pages;
+ 	int err;
+ 	vm_paddr_t pagelist_phys;
++#if !defined(__aarch64__)
+ 	vm_paddr_t pa;
++#endif
+ 
+ 	offset = (vm_offset_t)buf & (PAGE_SIZE - 1);
+ 	num_pages = (count + offset + PAGE_SIZE - 1) / PAGE_SIZE;
+@@ -418,13 +436,13 @@
+ 	** list
+ 	*/
+ 	pagelist_size = sizeof(PAGELIST_T) +
+-		(num_pages * sizeof(unsigned long)) +
+-		(num_pages * sizeof(pages[0]));
++		(num_pages * sizeof(pagelist->addrs[0])) +
++		(num_pages + 1) * sizeof(pages[0]);	/* +1: alignment */
+ 
+ 	err = bus_dma_tag_create(
+ 	    NULL,
+ 	    PAGE_SIZE, 0,	       /* alignment, boundary */
+-	    BUS_SPACE_MAXADDR_32BIT,    /* lowaddr */
++	    VCHIQ_DMA_LOWADDR,	    /* lowaddr */
+ 	    BUS_SPACE_MAXADDR,	  /* highaddr */
+ 	    NULL, NULL,		 /* filter, filterarg */
+ 	    pagelist_size, 1,		/* maxsize, nsegments */
+@@ -451,13 +469,13 @@
+ 	}
+ 
+ 	vchiq_log_trace(vchiq_arm_log_level,
+-		"create_pagelist - %x (%d bytes @%p)", (unsigned int)pagelist, count, buf);
++		"create_pagelist - %p (%zu bytes @%p)", pagelist, count, buf);
+ 
+ 	if (!pagelist)
+ 		return -ENOMEM;
+ 
+ 	addrs = pagelist->addrs;
+-	pages = (vm_page_t*)(addrs + num_pages);
++	pages = PAGELIST_PAGES(pagelist, num_pages);
+ 
+ 	actual_pages = vm_fault_quick_hold_pages(&p->p_vmspace->vm_map,
+ 	    (vm_offset_t)buf, count,
+@@ -487,7 +505,7 @@
+ 			next_addr += PAGE_SIZE;
+ 			run++;
+ 		} else {
+-			addrs[addridx] = (unsigned long)base_addr + run;
++			addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
+ 			addridx++;
+ 			base_addr = addr;
+ 			next_addr = addr + PAGE_SIZE;
+@@ -495,7 +513,7 @@
+ 		}
+ 	}
+ 
+-	addrs[addridx] = (unsigned long)base_addr + run;
++	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
+ 	addridx++;
+ 
+ 	/* Partial cache lines (fragments) require special measures */
+@@ -522,8 +540,12 @@
+ 			 (fragments - g_fragments_base)/g_fragment_size;
+ 	}
+ 
++#if defined(__aarch64__)
++	cpu_dcache_wbinv_range(buf, count);
++#else
+ 	pa = pmap_extract(PCPU_GET(curpmap), (vm_offset_t)buf);
+ 	dcache_wbinv_poc((vm_offset_t)buf, pa, count);
++#endif
+ 
+ 	bus_dmamap_sync(bi->pagelist_dma_tag, bi->pagelist_dma_map, BUS_DMASYNC_PREWRITE);
+ 
+@@ -549,13 +571,13 @@
+ 	pagelist = bi->pagelist;
+ 
+ 	vchiq_log_trace(vchiq_arm_log_level,
+-		"free_pagelist - %x, %d (%lu bytes @%p)", (unsigned int)pagelist, actual, pagelist->length, bi->buf);
++		"free_pagelist - %p, %d (%u bytes @%p)", pagelist, actual, pagelist->length, bi->buf);
+ 
+ 	num_pages =
+ 		(pagelist->length + pagelist->offset + PAGE_SIZE - 1) /
+ 		PAGE_SIZE;
+ 
+-	pages = (vm_page_t*)(pagelist->addrs + num_pages);
++	pages = PAGELIST_PAGES(pagelist, num_pages);
+ 
+ 	/* Deal with any partial cache lines (fragments) */
+ 	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_arm.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_arm.c
+@@ -442,8 +442,8 @@
+ #define	_IOC_TYPE(x)	IOCGROUP(x)
+ 
+ 	vchiq_log_trace(vchiq_arm_log_level,
+-		 "vchiq_ioctl - instance %x, cmd %s, arg %p",
+-		(unsigned int)instance,
++		 "vchiq_ioctl - instance %p, cmd %s, arg %p",
++		instance,
+ 		((_IOC_TYPE(cmd) == VCHIQ_IOC_MAGIC) &&
+ 		(_IOC_NR(cmd) <= VCHIQ_IOC_MAX)) ?
+ 		ioctl_names[_IOC_NR(cmd)] : "<invalid>", arg);
+@@ -745,8 +745,8 @@
+ 				break;
+ 			}
+ 			vchiq_log_info(vchiq_arm_log_level,
+-				"found bulk_waiter %x for pid %d",
+-				(unsigned int)waiter, current->p_pid);
++				"found bulk_waiter %p for pid %d",
++				waiter, current->p_pid);
+ 			args.userdata = &waiter->bulk_waiter;
+ 		}
+ 		status = vchiq_bulk_transfer
+@@ -776,8 +776,8 @@
+ 			list_add(&waiter->list, &instance->bulk_waiter_list);
+ 			lmutex_unlock(&instance->bulk_waiter_list_mutex);
+ 			vchiq_log_info(vchiq_arm_log_level,
+-				"saved bulk_waiter %x for pid %d",
+-				(unsigned int)waiter, current->p_pid);
++				"saved bulk_waiter %p for pid %d",
++				waiter, current->p_pid);
+ 
+ 			memcpy((void *)
+ 				&(((VCHIQ_QUEUE_BULK_TRANSFER_T *)
+@@ -860,9 +860,9 @@
+ 					if (args.msgbufsize < msglen) {
+ 						vchiq_log_error(
+ 							vchiq_arm_log_level,
+-							"header %x: msgbufsize"
++							"header %p: msgbufsize"
+ 							" %x < msglen %x",
+-							(unsigned int)header,
++							header,
+ 							args.msgbufsize,
+ 							msglen);
+ 						WARN(1, "invalid message "
+@@ -1031,8 +1031,8 @@
+ 				ret = -EFAULT;
+ 		} else {
+ 			vchiq_log_error(vchiq_arm_log_level,
+-				"header %x: bufsize %x < size %x",
+-				(unsigned int)header, args.bufsize,
++				"header %p: bufsize %x < size %x",
++				header, args.bufsize,
+ 				header->size);
+ 			WARN(1, "invalid size\n");
+ 			ret = -EMSGSIZE;
+@@ -1093,7 +1093,7 @@
+ 	} break;
+ 
+ 	case VCHIQ_IOC_LIB_VERSION: {
+-		unsigned int lib_version = (unsigned int)arg;
++		unsigned int lib_version = (unsigned int)(uintptr_t)arg;
+ 
+ 		if (lib_version < VCHIQ_VERSION_MIN)
+ 			ret = -EINVAL;
+@@ -1342,9 +1342,9 @@
+ 					list);
+ 				list_del(pos);
+ 				vchiq_log_info(vchiq_arm_log_level,
+-					"bulk_waiter - cleaned up %x "
++					"bulk_waiter - cleaned up %p "
+ 					"for pid %d",
+-					(unsigned int)waiter, waiter->pid);
++					waiter, waiter->pid);
+ 		                _sema_destroy(&waiter->bulk_waiter.event);
+ 				kfree(waiter);
+ 			}
+@@ -1435,9 +1435,9 @@
+ 			instance = service->instance;
+ 			if (instance && !instance->mark) {
+ 				len = snprintf(buf, sizeof(buf),
+-					"Instance %x: pid %d,%s completions "
++					"Instance %p: pid %d,%s completions "
+ 						"%d/%d",
+-					(unsigned int)instance, instance->pid,
++					instance, instance->pid,
+ 					instance->connected ? " connected, " :
+ 						"",
+ 					instance->completion_insert -
+@@ -1465,8 +1465,8 @@
+ 	char buf[80];
+ 	int len;
+ 
+-	len = snprintf(buf, sizeof(buf), "  instance %x",
+-		(unsigned int)service->instance);
++	len = snprintf(buf, sizeof(buf), "  instance %p",
++		service->instance);
+ 
+ 	if ((service->base.callback == service_callback) &&
+ 		user_service->is_vchi) {
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_core.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_core.c
+@@ -392,9 +392,9 @@
+ 	VCHIQ_HEADER_T *header, void *bulk_userdata)
+ {
+ 	VCHIQ_STATUS_T status;
+-	vchiq_log_trace(vchiq_core_log_level, "%d: callback:%d (%s, %x, %x)",
++	vchiq_log_trace(vchiq_core_log_level, "%d: callback:%d (%s, %p, %p)",
+ 		service->state->id, service->localport, reason_names[reason],
+-		(unsigned int)header, (unsigned int)bulk_userdata);
++		header, bulk_userdata);
+ 	status = service->base.callback(reason, header, service->handle,
+ 		bulk_userdata);
+ 	if (status == VCHIQ_ERROR) {
+@@ -418,12 +418,12 @@
+ }
+ 
+ static inline void
+-remote_event_create(REMOTE_EVENT_T *event)
++remote_event_create(struct semaphore *sema, REMOTE_EVENT_T *event)
+ {
+ 	event->armed = 0;
+ 	/* Don't clear the 'fired' flag because it may already have been set
+ 	** by the other side. */
+-	_sema_init(event->event, 0);
++	_sema_init(sema, 0);
+ }
+ 
+ __unused static inline void
+@@ -433,13 +433,13 @@
+ }
+ 
+ static inline int
+-remote_event_wait(REMOTE_EVENT_T *event)
++remote_event_wait(struct semaphore *sema, REMOTE_EVENT_T *event)
+ {
+ 	if (!event->fired) {
+ 		event->armed = 1;
+-		dsb();
++		vchiq_dsb();
+ 		if (!event->fired) {
+-			if (down_interruptible(event->event) != 0) {
++			if (down_interruptible(sema) != 0) {
+ 				event->armed = 0;
+ 				return 0;
+ 			}
+@@ -453,26 +453,26 @@
+ }
+ 
+ static inline void
+-remote_event_signal_local(REMOTE_EVENT_T *event)
++remote_event_signal_local(struct semaphore *sema, REMOTE_EVENT_T *event)
+ {
+ 	event->armed = 0;
+-	up(event->event);
++	up(sema);
+ }
+ 
+ static inline void
+-remote_event_poll(REMOTE_EVENT_T *event)
++remote_event_poll(struct semaphore *sema, REMOTE_EVENT_T *event)
+ {
+ 	if (event->fired && event->armed)
+-		remote_event_signal_local(event);
++		remote_event_signal_local(sema, event);
+ }
+ 
+ void
+ remote_event_pollall(VCHIQ_STATE_T *state)
+ {
+-	remote_event_poll(&state->local->sync_trigger);
+-	remote_event_poll(&state->local->sync_release);
+-	remote_event_poll(&state->local->trigger);
+-	remote_event_poll(&state->local->recycle);
++	remote_event_poll(&state->sync_trigger_event, &state->local->sync_trigger);
++	remote_event_poll(&state->sync_release_event, &state->local->sync_release);
++	remote_event_poll(&state->trigger_event, &state->local->trigger);
++	remote_event_poll(&state->recycle_event, &state->local->recycle);
+ }
+ 
+ /* Round up message sizes so that any space at the end of a slot is always big
+@@ -553,7 +553,7 @@
+ 	wmb();
+ 
+ 	/* ... and ensure the slot handler runs. */
+-	remote_event_signal_local(&state->local->trigger);
++	remote_event_signal_local(&state->trigger_event, &state->local->trigger);
+ }
+ 
+ /* Called from queue_message, by the slot handler and application threads,
+@@ -640,8 +640,8 @@
+ 
+ 		rmb();
+ 
+-		vchiq_log_trace(vchiq_core_log_level, "%d: pfq %d=%x %x %x",
+-			state->id, slot_index, (unsigned int)data,
++		vchiq_log_trace(vchiq_core_log_level, "%d: pfq %d=%p %x %x",
++			state->id, slot_index, data,
+ 			local->slot_queue_recycle, slot_queue_available);
+ 
+ 		/* Initialise the bitmask for services which have used this
+@@ -675,13 +675,13 @@
+ 					vchiq_log_error(vchiq_core_log_level,
+ 						"service %d "
+ 						"message_use_count=%d "
+-						"(header %x, msgid %x, "
++						"(header %p, msgid %x, "
+ 						"header->msgid %x, "
+ 						"header->size %x)",
+ 						port,
+ 						service_quota->
+ 							message_use_count,
+-						(unsigned int)header, msgid,
++						header, msgid,
+ 						header->msgid,
+ 						header->size);
+ 					WARN(1, "invalid message use count\n");
+@@ -704,24 +704,24 @@
+ 						up(&service_quota->quota_event);
+ 						vchiq_log_trace(
+ 							vchiq_core_log_level,
+-							"%d: pfq:%d %x@%x - "
++							"%d: pfq:%d %x@%p - "
+ 							"slot_use->%d",
+ 							state->id, port,
+ 							header->size,
+-							(unsigned int)header,
++							header,
+ 							count - 1);
+ 					} else {
+ 						vchiq_log_error(
+ 							vchiq_core_log_level,
+ 								"service %d "
+ 								"slot_use_count"
+-								"=%d (header %x"
++								"=%d (header %p"
+ 								", msgid %x, "
+ 								"header->msgid"
+ 								" %x, header->"
+ 								"size %x)",
+ 							port, count,
+-							(unsigned int)header,
++							header,
+ 							msgid,
+ 							header->msgid,
+ 							header->size);
+@@ -735,9 +735,9 @@
+ 			pos += calc_stride(header->size);
+ 			if (pos > VCHIQ_SLOT_SIZE) {
+ 				vchiq_log_error(vchiq_core_log_level,
+-					"pfq - pos %x: header %x, msgid %x, "
++					"pfq - pos %x: header %p, msgid %x, "
+ 					"header->msgid %x, header->size %x",
+-					pos, (unsigned int)header, msgid,
++					pos, header, msgid,
+ 					header->msgid, header->size);
+ 				WARN(1, "invalid slot position\n");
+ 			}
+@@ -885,10 +885,10 @@
+ 		int slot_use_count;
+ 
+ 		vchiq_log_info(vchiq_core_log_level,
+-			"%d: qm %s@%x,%x (%d->%d)",
++			"%d: qm %s@%p,%x (%d->%d)",
+ 			state->id,
+ 			msg_type_str(VCHIQ_MSG_TYPE(msgid)),
+-			(unsigned int)header, size,
++			header, size,
+ 			VCHIQ_MSG_SRCPORT(msgid),
+ 			VCHIQ_MSG_DSTPORT(msgid));
+ 
+@@ -951,9 +951,9 @@
+ 		VCHIQ_SERVICE_STATS_ADD(service, ctrl_tx_bytes, size);
+ 	} else {
+ 		vchiq_log_info(vchiq_core_log_level,
+-			"%d: qm %s@%x,%x (%d->%d)", state->id,
++			"%d: qm %s@%p,%x (%d->%d)", state->id,
+ 			msg_type_str(VCHIQ_MSG_TYPE(msgid)),
+-			(unsigned int)header, size,
++			header, size,
+ 			VCHIQ_MSG_SRCPORT(msgid),
+ 			VCHIQ_MSG_DSTPORT(msgid));
+ 		if (size != 0) {
+@@ -1017,7 +1017,7 @@
+ 		(lmutex_lock_interruptible(&state->sync_mutex) != 0))
+ 		return VCHIQ_RETRY;
+ 
+-	remote_event_wait(&local->sync_release);
++	remote_event_wait(&state->sync_release_event, &local->sync_release);
+ 
+ 	rmb();
+ 
+@@ -1036,9 +1036,9 @@
+ 		int i, pos;
+ 
+ 		vchiq_log_info(vchiq_sync_log_level,
+-			"%d: qms %s@%x,%x (%d->%d)", state->id,
++			"%d: qms %s@%p,%x (%d->%d)", state->id,
+ 			msg_type_str(VCHIQ_MSG_TYPE(msgid)),
+-			(unsigned int)header, size,
++			header, size,
+ 			VCHIQ_MSG_SRCPORT(msgid),
+ 			VCHIQ_MSG_DSTPORT(msgid));
+ 
+@@ -1065,9 +1065,9 @@
+ 		VCHIQ_SERVICE_STATS_ADD(service, ctrl_tx_bytes, size);
+ 	} else {
+ 		vchiq_log_info(vchiq_sync_log_level,
+-			"%d: qms %s@%x,%x (%d->%d)", state->id,
++			"%d: qms %s@%p,%x (%d->%d)", state->id,
+ 			msg_type_str(VCHIQ_MSG_TYPE(msgid)),
+-			(unsigned int)header, size,
++			header, size,
+ 			VCHIQ_MSG_SRCPORT(msgid),
+ 			VCHIQ_MSG_DSTPORT(msgid));
+ 		if (size != 0) {
+@@ -1368,26 +1368,26 @@
+ 				"Send Bulk to" : "Recv Bulk from";
+ 			if (bulk->actual != VCHIQ_BULK_ACTUAL_ABORTED)
+ 				vchiq_log_info(SRVTRACE_LEVEL(service),
+-					"%s %c%c%c%c d:%d len:%d %x<->%x",
++					"%s %c%c%c%c d:%d len:%d %p<->%p",
+ 					header,
+ 					VCHIQ_FOURCC_AS_4CHARS(
+ 						service->base.fourcc),
+ 					service->remoteport,
+ 					bulk->size,
+-					(unsigned int)bulk->data,
+-					(unsigned int)bulk->remote_data);
++					bulk->data,
++					bulk->remote_data);
+ 			else
+ 				vchiq_log_info(SRVTRACE_LEVEL(service),
+ 					"%s %c%c%c%c d:%d ABORTED - tx len:%d,"
+-					" rx len:%d %x<->%x",
++					" rx len:%d %p<->%p",
+ 					header,
+ 					VCHIQ_FOURCC_AS_4CHARS(
+ 						service->base.fourcc),
+ 					service->remoteport,
+ 					bulk->size,
+ 					bulk->remote_size,
+-					(unsigned int)bulk->data,
+-					(unsigned int)bulk->remote_data);
++					bulk->data,
++					bulk->remote_data);
+ 		}
+ 
+ 		vchiq_complete_bulk(bulk);
+@@ -1522,8 +1522,8 @@
+ 
+ 		fourcc = payload->fourcc;
+ 		vchiq_log_info(vchiq_core_log_level,
+-			"%d: prs OPEN@%x (%d->'%c%c%c%c')",
+-			state->id, (unsigned int)header,
++			"%d: prs OPEN@%p (%d->'%c%c%c%c')",
++			state->id, header,
+ 			localport,
+ 			VCHIQ_FOURCC_AS_4CHARS(fourcc));
+ 
+@@ -1661,7 +1661,7 @@
+ 
+ 		header = (VCHIQ_HEADER_T *)(state->rx_data +
+ 			(state->rx_pos & VCHIQ_SLOT_MASK));
+-		DEBUG_VALUE(PARSE_HEADER, (int)header);
++		DEBUG_VALUE(PARSE_HEADER, (int)(uintptr_t)header);
+ 		msgid = header->msgid;
+ 		DEBUG_VALUE(PARSE_MSGID, msgid);
+ 		size = header->size;
+@@ -1695,20 +1695,20 @@
+ 					remoteport);
+ 				if (service)
+ 					vchiq_log_warning(vchiq_core_log_level,
+-						"%d: prs %s@%x (%d->%d) - "
++						"%d: prs %s@%p (%d->%d) - "
+ 						"found connected service %d",
+ 						state->id, msg_type_str(type),
+-						(unsigned int)header,
++						header,
+ 						remoteport, localport,
+ 						service->localport);
+ 			}
+ 
+ 			if (!service) {
+ 				vchiq_log_error(vchiq_core_log_level,
+-					"%d: prs %s@%x (%d->%d) - "
++					"%d: prs %s@%p (%d->%d) - "
+ 					"invalid/closed service %d",
+ 					state->id, msg_type_str(type),
+-					(unsigned int)header,
++					header,
+ 					remoteport, localport, localport);
+ 				goto skip_message;
+ 			}
+@@ -1734,12 +1734,12 @@
+ 					min(16, size));
+ 		}
+ 
+-		if (((unsigned int)header & VCHIQ_SLOT_MASK) + calc_stride(size)
++		if (((uintptr_t)header & VCHIQ_SLOT_MASK) + calc_stride(size)
+ 			> VCHIQ_SLOT_SIZE) {
+ 			vchiq_log_error(vchiq_core_log_level,
+-				"header %x (msgid %x) - size %x too big for "
++				"header %p (msgid %x) - size %x too big for "
+ 				"slot",
+-				(unsigned int)header, (unsigned int)msgid,
++				header, (unsigned int)msgid,
+ 				(unsigned int)size);
+ 			WARN(1, "oversized for slot\n");
+ 		}
+@@ -1758,8 +1758,8 @@
+ 				service->peer_version = payload->version;
+ 			}
+ 			vchiq_log_info(vchiq_core_log_level,
+-				"%d: prs OPENACK@%x,%x (%d->%d) v:%d",
+-				state->id, (unsigned int)header, size,
++				"%d: prs OPENACK@%p,%x (%d->%d) v:%d",
++				state->id, header, size,
+ 				remoteport, localport, service->peer_version);
+ 			if (service->srvstate ==
+ 				VCHIQ_SRVSTATE_OPENING) {
+@@ -1776,8 +1776,8 @@
+ 			WARN_ON(size != 0); /* There should be no data */
+ 
+ 			vchiq_log_info(vchiq_core_log_level,
+-				"%d: prs CLOSE@%x (%d->%d)",
+-				state->id, (unsigned int)header,
++				"%d: prs CLOSE@%p (%d->%d)",
++				state->id, header,
+ 				remoteport, localport);
+ 
+ 			mark_service_closing_internal(service, 1);
+@@ -1794,8 +1794,8 @@
+ 			break;
+ 		case VCHIQ_MSG_DATA:
+ 			vchiq_log_info(vchiq_core_log_level,
+-				"%d: prs DATA@%x,%x (%d->%d)",
+-				state->id, (unsigned int)header, size,
++				"%d: prs DATA@%p,%x (%d->%d)",
++				state->id, header, size,
+ 				remoteport, localport);
+ 
+ 			if ((service->remoteport == remoteport)
+@@ -1819,8 +1819,8 @@
+ 			break;
+ 		case VCHIQ_MSG_CONNECT:
+ 			vchiq_log_info(vchiq_core_log_level,
+-				"%d: prs CONNECT@%x",
+-				state->id, (unsigned int)header);
++				"%d: prs CONNECT@%p",
++				state->id, header);
+ 			state->version_common = ((VCHIQ_SLOT_ZERO_T *)
+ 						 state->slot_data)->version;
+ 			up(&state->connect);
+@@ -1849,17 +1849,17 @@
+ 				bulk = &queue->bulks[
+ 					BULK_INDEX(queue->remote_insert)];
+ 				bulk->remote_data =
+-					(void *)((int *)header->data)[0];
++					(void *)(uintptr_t)((unsigned int *)header->data)[0];
+ 				bulk->remote_size = ((int *)header->data)[1];
+ 				wmb();
+ 
+ 				vchiq_log_info(vchiq_core_log_level,
+-					"%d: prs %s@%x (%d->%d) %x@%x",
++					"%d: prs %s@%p (%d->%d) %x@%p",
+ 					state->id, msg_type_str(type),
+-					(unsigned int)header,
++					header,
+ 					remoteport, localport,
+ 					bulk->remote_size,
+-					(unsigned int)bulk->remote_data);
++					bulk->remote_data);
+ 
+ 				queue->remote_insert++;
+ 
+@@ -1912,10 +1912,10 @@
+ 				if ((int)(queue->remote_insert -
+ 					queue->local_insert) >= 0) {
+ 					vchiq_log_error(vchiq_core_log_level,
+-						"%d: prs %s@%x (%d->%d) "
++						"%d: prs %s@%p (%d->%d) "
+ 						"unexpected (ri=%d,li=%d)",
+ 						state->id, msg_type_str(type),
+-						(unsigned int)header,
++						header,
+ 						remoteport, localport,
+ 						queue->remote_insert,
+ 						queue->local_insert);
+@@ -1932,11 +1932,11 @@
+ 				queue->remote_insert++;
+ 
+ 				vchiq_log_info(vchiq_core_log_level,
+-					"%d: prs %s@%x (%d->%d) %x@%x",
++					"%d: prs %s@%p (%d->%d) %x@%p",
+ 					state->id, msg_type_str(type),
+-					(unsigned int)header,
++					header,
+ 					remoteport, localport,
+-					bulk->actual, (unsigned int)bulk->data);
++					bulk->actual, bulk->data);
+ 
+ 				vchiq_log_trace(vchiq_core_log_level,
+ 					"%d: prs:%d %cx li=%x ri=%x p=%x",
+@@ -1958,14 +1958,14 @@
+ 			break;
+ 		case VCHIQ_MSG_PADDING:
+ 			vchiq_log_trace(vchiq_core_log_level,
+-				"%d: prs PADDING@%x,%x",
+-				state->id, (unsigned int)header, size);
++				"%d: prs PADDING@%p,%x",
++				state->id, header, size);
+ 			break;
+ 		case VCHIQ_MSG_PAUSE:
+ 			/* If initiated, signal the application thread */
+ 			vchiq_log_trace(vchiq_core_log_level,
+-				"%d: prs PAUSE@%x,%x",
+-				state->id, (unsigned int)header, size);
++				"%d: prs PAUSE@%p,%x",
++				state->id, header, size);
+ 			if (state->conn_state == VCHIQ_CONNSTATE_PAUSED) {
+ 				vchiq_log_error(vchiq_core_log_level,
+ 					"%d: PAUSE received in state PAUSED",
+@@ -1988,8 +1988,8 @@
+ 			break;
+ 		case VCHIQ_MSG_RESUME:
+ 			vchiq_log_trace(vchiq_core_log_level,
+-				"%d: prs RESUME@%x,%x",
+-				state->id, (unsigned int)header, size);
++				"%d: prs RESUME@%p,%x",
++				state->id, header, size);
+ 			/* Release the slot mutex */
+ 			lmutex_unlock(&state->slot_mutex);
+ 			if (state->is_master)
+@@ -2010,8 +2010,8 @@
+ 
+ 		default:
+ 			vchiq_log_error(vchiq_core_log_level,
+-				"%d: prs invalid msgid %x@%x,%x",
+-				state->id, msgid, (unsigned int)header, size);
++				"%d: prs invalid msgid %x@%p,%x",
++				state->id, msgid, header, size);
+ 			WARN(1, "invalid message\n");
+ 			break;
+ 		}
+@@ -2051,7 +2051,7 @@
+ 	while (1) {
+ 		DEBUG_COUNT(SLOT_HANDLER_COUNT);
+ 		DEBUG_TRACE(SLOT_HANDLER_LINE);
+-		remote_event_wait(&local->trigger);
++		remote_event_wait(&state->trigger_event, &local->trigger);
+ 
+ 		rmb();
+ 
+@@ -2141,7 +2141,7 @@
+ 	VCHIQ_SHARED_STATE_T *local = state->local;
+ 
+ 	while (1) {
+-		remote_event_wait(&local->recycle);
++		remote_event_wait(&state->recycle_event, &local->recycle);
+ 
+ 		process_free_queue(state);
+ 	}
+@@ -2165,7 +2165,7 @@
+ 		int type;
+ 		unsigned int localport, remoteport;
+ 
+-		remote_event_wait(&local->sync_trigger);
++		remote_event_wait(&state->sync_trigger_event, &local->sync_trigger);
+ 
+ 		rmb();
+ 
+@@ -2179,10 +2179,10 @@
+ 
+ 		if (!service) {
+ 			vchiq_log_error(vchiq_sync_log_level,
+-				"%d: sf %s@%x (%d->%d) - "
++				"%d: sf %s@%p (%d->%d) - "
+ 				"invalid/closed service %d",
+ 				state->id, msg_type_str(type),
+-				(unsigned int)header,
++				header,
+ 				remoteport, localport, localport);
+ 			release_message_sync(state, header);
+ 			continue;
+@@ -2213,8 +2213,8 @@
+ 				service->peer_version = payload->version;
+ 			}
+ 			vchiq_log_info(vchiq_sync_log_level,
+-				"%d: sf OPENACK@%x,%x (%d->%d) v:%d",
+-				state->id, (unsigned int)header, size,
++				"%d: sf OPENACK@%p,%x (%d->%d) v:%d",
++				state->id, header, size,
+ 				remoteport, localport, service->peer_version);
+ 			if (service->srvstate == VCHIQ_SRVSTATE_OPENING) {
+ 				service->remoteport = remoteport;
+@@ -2228,8 +2228,8 @@
+ 
+ 		case VCHIQ_MSG_DATA:
+ 			vchiq_log_trace(vchiq_sync_log_level,
+-				"%d: sf DATA@%x,%x (%d->%d)",
+-				state->id, (unsigned int)header, size,
++				"%d: sf DATA@%p,%x (%d->%d)",
++				state->id, header, size,
+ 				remoteport, localport);
+ 
+ 			if ((service->remoteport == remoteport) &&
+@@ -2248,8 +2248,8 @@
+ 
+ 		default:
+ 			vchiq_log_error(vchiq_sync_log_level,
+-				"%d: sf unexpected msgid %x@%x,%x",
+-				state->id, msgid, (unsigned int)header, size);
++				"%d: sf unexpected msgid %x@%p,%x",
++				state->id, msgid, header, size);
+ 			release_message_sync(state, header);
+ 			break;
+ 		}
+@@ -2282,7 +2282,7 @@
+ VCHIQ_SLOT_ZERO_T *
+ vchiq_init_slots(void *mem_base, int mem_size)
+ {
+-	int mem_align = (VCHIQ_SLOT_SIZE - (int)mem_base) & VCHIQ_SLOT_MASK;
++	int mem_align = (VCHIQ_SLOT_SIZE - (int)(uintptr_t)mem_base) & VCHIQ_SLOT_MASK;
+ 	VCHIQ_SLOT_ZERO_T *slot_zero =
+ 		(VCHIQ_SLOT_ZERO_T *)((char *)mem_base + mem_align);
+ 	int num_slots = (mem_size - mem_align)/VCHIQ_SLOT_SIZE;
+@@ -2334,8 +2334,8 @@
+ 	if (slot_zero->magic != VCHIQ_MAGIC) {
+ 		vchiq_loud_error_header();
+ 		vchiq_loud_error("Invalid VCHIQ magic value found.");
+-		vchiq_loud_error("slot_zero=%x: magic=%x (expected %x)",
+-			(unsigned int)slot_zero, slot_zero->magic, VCHIQ_MAGIC);
++		vchiq_loud_error("slot_zero=%p: magic=%x (expected %x)",
++			slot_zero, slot_zero->magic, VCHIQ_MAGIC);
+ 		vchiq_loud_error_footer();
+ 		return VCHIQ_ERROR;
+ 	}
+@@ -2348,9 +2348,9 @@
+ 	if (slot_zero->version < VCHIQ_VERSION_MIN) {
+ 		vchiq_loud_error_header();
+ 		vchiq_loud_error("Incompatible VCHIQ versions found.");
+-		vchiq_loud_error("slot_zero=%x: VideoCore version=%d "
++		vchiq_loud_error("slot_zero=%p: VideoCore version=%d "
+ 			"(minimum %d)",
+-			(unsigned int)slot_zero, slot_zero->version,
++			slot_zero, slot_zero->version,
+ 			VCHIQ_VERSION_MIN);
+ 		vchiq_loud_error("Restart with a newer VideoCore image.");
+ 		vchiq_loud_error_footer();
+@@ -2360,9 +2360,9 @@
+ 	if (VCHIQ_VERSION < slot_zero->version_min) {
+ 		vchiq_loud_error_header();
+ 		vchiq_loud_error("Incompatible VCHIQ versions found.");
+-		vchiq_loud_error("slot_zero=%x: version=%d (VideoCore "
++		vchiq_loud_error("slot_zero=%p: version=%d (VideoCore "
+ 			"minimum %d)",
+-			(unsigned int)slot_zero, VCHIQ_VERSION,
++			slot_zero, VCHIQ_VERSION,
+ 			slot_zero->version_min);
+ 		vchiq_loud_error("Restart with a newer kernel.");
+ 		vchiq_loud_error_footer();
+@@ -2375,25 +2375,25 @@
+ 		 (slot_zero->max_slots_per_side != VCHIQ_MAX_SLOTS_PER_SIDE)) {
+ 		vchiq_loud_error_header();
+ 		if (slot_zero->slot_zero_size != sizeof(VCHIQ_SLOT_ZERO_T))
+-			vchiq_loud_error("slot_zero=%x: slot_zero_size=%x "
++			vchiq_loud_error("slot_zero=%p: slot_zero_size=%x "
+ 				"(expected %zx)",
+-				(unsigned int)slot_zero,
++				slot_zero,
+ 				slot_zero->slot_zero_size,
+ 				sizeof(VCHIQ_SLOT_ZERO_T));
+ 		if (slot_zero->slot_size != VCHIQ_SLOT_SIZE)
+-			vchiq_loud_error("slot_zero=%x: slot_size=%d "
++			vchiq_loud_error("slot_zero=%p: slot_size=%d "
+ 				"(expected %d",
+-				(unsigned int)slot_zero, slot_zero->slot_size,
++				slot_zero, slot_zero->slot_size,
+ 				VCHIQ_SLOT_SIZE);
+ 		if (slot_zero->max_slots != VCHIQ_MAX_SLOTS)
+-			vchiq_loud_error("slot_zero=%x: max_slots=%d "
++			vchiq_loud_error("slot_zero=%p: max_slots=%d "
+ 				"(expected %d)",
+-				(unsigned int)slot_zero, slot_zero->max_slots,
++				slot_zero, slot_zero->max_slots,
+ 				VCHIQ_MAX_SLOTS);
+ 		if (slot_zero->max_slots_per_side != VCHIQ_MAX_SLOTS_PER_SIDE)
+-			vchiq_loud_error("slot_zero=%x: max_slots_per_side=%d "
++			vchiq_loud_error("slot_zero=%p: max_slots_per_side=%d "
+ 				"(expected %d)",
+-				(unsigned int)slot_zero,
++				slot_zero,
+ 				slot_zero->max_slots_per_side,
+ 				VCHIQ_MAX_SLOTS_PER_SIDE);
+ 		vchiq_loud_error_footer();
+@@ -2478,24 +2478,20 @@
+ 	state->data_use_count = 0;
+ 	state->data_quota = state->slot_queue_available - 1;
+ 
+-	local->trigger.event = &state->trigger_event;
+-	remote_event_create(&local->trigger);
++	remote_event_create(&state->trigger_event, &local->trigger);
+ 	local->tx_pos = 0;
+ 
+-	local->recycle.event = &state->recycle_event;
+-	remote_event_create(&local->recycle);
++	remote_event_create(&state->recycle_event, &local->recycle);
+ 	local->slot_queue_recycle = state->slot_queue_available;
+ 
+-	local->sync_trigger.event = &state->sync_trigger_event;
+-	remote_event_create(&local->sync_trigger);
++	remote_event_create(&state->sync_trigger_event, &local->sync_trigger);
+ 
+-	local->sync_release.event = &state->sync_release_event;
+-	remote_event_create(&local->sync_release);
++	remote_event_create(&state->sync_release_event, &local->sync_release);
+ 
+ 	/* At start-of-day, the slot is empty and available */
+ 	((VCHIQ_HEADER_T *)SLOT_DATA_FROM_INDEX(state, local->slot_sync))->msgid
+ 		= VCHIQ_MSGID_PADDING;
+-	remote_event_signal_local(&local->sync_release);
++	remote_event_signal_local(&state->sync_release_event, &local->sync_release);
+ 
+ 	local->debug[DEBUG_ENTRIES] = DEBUG_MAX;
+ 
+@@ -2775,18 +2771,18 @@
+ 				if ((port == service->localport) &&
+ 					(msgid & VCHIQ_MSGID_CLAIMED)) {
+ 					vchiq_log_info(vchiq_core_log_level,
+-						"  fsi - hdr %x",
+-						(unsigned int)header);
++						"  fsi - hdr %p",
++						header);
+ 					release_slot(state, slot_info, header,
+ 						NULL);
+ 				}
+ 				pos += calc_stride(header->size);
+ 				if (pos > VCHIQ_SLOT_SIZE) {
+ 					vchiq_log_error(vchiq_core_log_level,
+-						"fsi - pos %x: header %x, "
++						"fsi - pos %x: header %p, "
+ 						"msgid %x, header->msgid %x, "
+ 						"header->size %x",
+-						pos, (unsigned int)header,
++						pos, header,
+ 						msgid, header->msgid,
+ 						header->size);
+ 					WARN(1, "invalid slot position\n");
+@@ -3360,10 +3356,10 @@
+ 	wmb();
+ 
+ 	vchiq_log_info(vchiq_core_log_level,
+-		"%d: bt (%d->%d) %cx %x@%x %x",
++		"%d: bt (%d->%d) %cx %x@%p %p",
+ 		state->id,
+ 		service->localport, service->remoteport, dir_char,
+-		size, (unsigned int)bulk->data, (unsigned int)userdata);
++		size, bulk->data, userdata);
+ 
+ 	/* The slot mutex must be held when the service is being closed, so
+ 	   claim it here to ensure that isn't happening */
+@@ -3382,7 +3378,8 @@
+ 				(dir == VCHIQ_BULK_TRANSMIT) ?
+ 				VCHIQ_POLL_TXNOTIFY : VCHIQ_POLL_RXNOTIFY);
+ 	} else {
+-		int payload[2] = { (int)bulk->data, bulk->size };
++		/* bulk->data holds a VideoCore bus address, which is 32 bits wide. */
++		int payload[2] = { (int)(uintptr_t)bulk->data, bulk->size };
+ 		VCHIQ_ELEMENT_T element = { payload, sizeof(payload) };
+ 
+ 		status = queue_message(state, NULL,
+@@ -3710,12 +3707,12 @@
+ 	vchiq_dump(dump_context, buf, len + 1);
+ 
+ 	len = snprintf(buf, sizeof(buf),
+-		"  tx_pos=%x(@%x), rx_pos=%x(@%x)",
++		"  tx_pos=%x(@%p), rx_pos=%x(@%p)",
+ 		state->local->tx_pos,
+-		(uint32_t)state->tx_data +
++		state->tx_data +
+ 			(state->local_tx_pos & VCHIQ_SLOT_MASK),
+ 		state->rx_pos,
+-		(uint32_t)state->rx_data +
++		state->rx_data +
+ 			(state->rx_pos & VCHIQ_SLOT_MASK));
+ 	vchiq_dump(dump_context, buf, len + 1);
+ 
+@@ -3817,21 +3814,21 @@
+ 			vchiq_dump(dump_context, buf, len + 1);
+ 
+ 			len = snprintf(buf, sizeof(buf),
+-				"  Ctrl: tx_count=%d, tx_bytes=%llu, "
+-				"rx_count=%d, rx_bytes=%llu",
++				"  Ctrl: tx_count=%d, tx_bytes=%ju, "
++				"rx_count=%d, rx_bytes=%ju",
+ 				service->stats.ctrl_tx_count,
+-				service->stats.ctrl_tx_bytes,
++				(uintmax_t)service->stats.ctrl_tx_bytes,
+ 				service->stats.ctrl_rx_count,
+-				service->stats.ctrl_rx_bytes);
++				(uintmax_t)service->stats.ctrl_rx_bytes);
+ 			vchiq_dump(dump_context, buf, len + 1);
+ 
+ 			len = snprintf(buf, sizeof(buf),
+-				"  Bulk: tx_count=%d, tx_bytes=%llu, "
+-				"rx_count=%d, rx_bytes=%llu",
++				"  Bulk: tx_count=%d, tx_bytes=%ju, "
++				"rx_count=%d, rx_bytes=%ju",
+ 				service->stats.bulk_tx_count,
+-				service->stats.bulk_tx_bytes,
++				(uintmax_t)service->stats.bulk_tx_bytes,
+ 				service->stats.bulk_rx_count,
+-				service->stats.bulk_rx_bytes);
++				(uintmax_t)service->stats.bulk_rx_bytes);
+ 			vchiq_dump(dump_context, buf, len + 1);
+ 
+ 			len = snprintf(buf, sizeof(buf),
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_core.h
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_core.h
+@@ -185,11 +185,11 @@
+ 
+ #define DEBUG_INITIALISE(local) int *debug_ptr = (local)->debug;
+ #define DEBUG_TRACE(d) \
+-	do { debug_ptr[DEBUG_ ## d] = __LINE__; dsb(); } while (0)
++	do { debug_ptr[DEBUG_ ## d] = __LINE__; vchiq_dsb(); } while (0)
+ #define DEBUG_VALUE(d, v) \
+-	do { debug_ptr[DEBUG_ ## d] = (v); dsb(); } while (0)
++	do { debug_ptr[DEBUG_ ## d] = (v); vchiq_dsb(); } while (0)
+ #define DEBUG_COUNT(d) \
+-	do { debug_ptr[DEBUG_ ## d]++; dsb(); } while (0)
++	do { debug_ptr[DEBUG_ ## d]++; vchiq_dsb(); } while (0)
+ 
+ #else /* VCHIQ_ENABLE_DEBUG */
+ 
+@@ -262,12 +262,20 @@
+ 	VCHIQ_BULK_T bulks[VCHIQ_NUM_SERVICE_BULKS];
+ } VCHIQ_BULK_QUEUE_T;
+ 
++/*
++ * Lives in memory shared with the VideoCore, which lays it out as three
++ * 32-bit words.  The semaphore a local event wakes is kept in VCHIQ_STATE_T
++ * and passed to the remote_event_* functions, so that the layout does not
++ * depend on the size of a pointer.
++ */
+ typedef struct remote_event_struct {
+ 	int armed;
+ 	int fired;
+-	struct semaphore *event;
++	uint32_t reserved;
+ } REMOTE_EVENT_T;
+ 
++_Static_assert(sizeof(REMOTE_EVENT_T) == 12, "REMOTE_EVENT_T is shared with the VideoCore");
++
+ typedef struct opaque_platform_state_t *VCHIQ_PLATFORM_STATE_T;
+ 
+ typedef struct vchiq_state_struct VCHIQ_STATE_T;
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
+@@ -151,9 +151,9 @@
+ 					list);
+ 			list_del(pos);
+ 			vchiq_log_info(vchiq_arm_log_level,
+-					"bulk_waiter - cleaned up %x "
++					"bulk_waiter - cleaned up %p "
+ 					"for pid %d",
+-					(unsigned int)waiter, waiter->pid);
++					waiter, waiter->pid);
+ 			_sema_destroy(&waiter->bulk_waiter.event);
+ 
+ 			kfree(waiter);
+@@ -454,8 +454,8 @@
+ 		list_add(&waiter->list, &instance->bulk_waiter_list);
+ 		lmutex_unlock(&instance->bulk_waiter_list_mutex);
+ 		vchiq_log_info(vchiq_arm_log_level,
+-				"saved bulk_waiter %x for pid %d",
+-				(unsigned int)waiter, current->p_pid);
++				"saved bulk_waiter %p for pid %d",
++				waiter, current->p_pid);
+ 	}
+ 
+ 	return status;
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
+@@ -47,7 +47,9 @@
+ #include <dev/ofw/ofw_bus_subr.h>
+ 
+ #include <machine/bus.h>
++#if !defined(__aarch64__)
+ #include <machine/fdt.h>
++#endif
+ 
+ #include "vchiq_arm.h"
+ #include "vchiq_2835.h"
+@@ -83,6 +85,7 @@
+ static struct ofw_compat_data compat_data[] = {
+ 	{"broadcom,bcm2835-vchiq",	BSD_DTB},
+ 	{"brcm,bcm2835-vchiq",		UPSTREAM_DTB},
++	{"brcm,bcm2836-vchiq",		UPSTREAM_DTB},
+ 	{"brcm,bcm2711-vchiq",		UPSTREAM_DTB},
+ 	{NULL,				0}
+ };
+@@ -125,7 +128,7 @@
+ 		has completed */
+ 	if (event->armed) {
+ 		/* trigger vc interrupt */
+-		dsb();
++		vchiq_dsb();
+ 		vchiq_write_4(0x48, 0);
+ 	}
+ }
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_pagelist.h
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_pagelist.h
+@@ -41,11 +41,12 @@
+ #define PAGELIST_READ 1
+ #define PAGELIST_READ_WITH_FRAGMENTS 2
+ 
++/* Read by the VideoCore: 32-bit fields whatever the size of a long. */
+ typedef struct pagelist_struct {
+-	unsigned long length;
+-	unsigned short type;
+-	unsigned short offset;
+-	unsigned long addrs[1];	/* N.B. 12 LSBs hold the number of following
++	uint32_t length;
++	uint16_t type;
++	uint16_t offset;
++	uint32_t addrs[1];	/* N.B. 12 LSBs hold the number of following
+ 				   pages at consecutive addresses. */
+ } PAGELIST_T;
+ 
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_shim.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_shim.c
+@@ -398,7 +398,7 @@
+  ***********************************************************/
+ int32_t vchi_held_msg_release(VCHI_HELD_MSG_T *message)
+ {
+-	vchiq_release_message((VCHIQ_SERVICE_HANDLE_T)message->service,
++	vchiq_release_message((VCHIQ_SERVICE_HANDLE_T)(uintptr_t)message->service,
+ 		(VCHIQ_HEADER_T *)message->message);
+ 
+ 	return 0;
+@@ -444,7 +444,7 @@
+ 	*msg_size = header->size;
+ 
+ 	message_handle->service =
+-		(struct opaque_vchi_service_t *)service->handle;
++		(struct opaque_vchi_service_t *)(uintptr_t)service->handle;
+ 	message_handle->message = header;
+ 
+ 	return 0;

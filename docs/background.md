@@ -17,9 +17,33 @@ Marks: **[M]** measured on a board, **[R]** read in a named source, **[U]** unve
 - The audio driver is `sys/arm/broadcom/bcm2835/bcm2835_audio.c`, listed as `optional sound vchiq fdt`; it attaches to `vchiq` and depends on `sound` **[R]**.
 - No arm64 kernel configuration under `sys/arm64/conf/` names `vchiq` **[R]**, and `sys/modules/` has no directory for it **[R]**. So the code is compiled only into a custom kernel.
 
+## What the modules show on the Pi 4
+
+With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
+
+- `vchiq0: <BCM2835 VCHIQ> mem 0x7e00b840-0x7e00b87b irq 72 on simplebus0`, then `vchiq: local ver 8 (min 3), remote ver 8.` and `/dev/vchiq` **[M]**.
+- `pcm0: <VCHIQ audio> on vchiq0`; `/dev/sndstat` lists `pcm0: <VCHIQ audio> (play) default` **[M]**.
+- With `dev.pcm.0.dest=1` a 440 Hz tone and then a melody were played; the melody was heard in headphones on the jack **[M]**. Counters after both runs: 2722 completions from the firmware, 1 underrun, no cookie mismatch **[M]**.
+- This was without `dtparam=audio=on` in `config.txt` **[M]**: the device tree node `bcm2835_audio` is `disabled`, but the driver attaches through `identify`, not the device tree.
+
+## Why the code did not run on arm64
+
+- `files.arm64` lists the VCHIQ files, but they do not compile for arm64 **[M]**: `dsb()` without an argument, `dcache_wbinv_poc`, `machine/fdt.h`, pointer-to-`int` casts **[R]**.
+- Structures shared with the firmware held pointers and `long` **[R]**: `REMOTE_EVENT_T` (a `struct semaphore *`), `PAGELIST_T`, and the audio `write`/`complete` messages (`void *callback`, `void *cookie`). On LP64 they change size, so the firmware would read a different layout. The patches keep them at their 32-bit sizes and assert it at compile time.
+
 ## What is not known
 
-- Whether the code builds for arm64 as a module on 15.1, and with which flags; the kernel build uses `-DUSE_VCHIQ_ARM -D__VCCOREVER__=0x04000000` **[R]**.
-- Whether it works on the Pi 4, whose memory layout differs from the boards the code was written for **[U]** (check: load it, read the attach messages).
-- Whether the audio service of the present firmware still answers the protocol the driver speaks **[U]** (check: a tone on HDMI and on the jack).
+## Known faults in the patched code
+
+Read in the sources after 0001 and 0002 **[R]**; none of them stopped the sound on the Pi 4.
+
+- **Unloading `vchiq` is unsafe**: detach frees the slot memory while the kernel threads run and the firmware still writes there, and it does not detach `pcm0`. Do not `kldunload vchiq` until detach refuses with `EBUSY` or is made complete.
+- **Missing barriers in `remote_event_signal`** (`vchiq_kmod.c`): no `wmb()` before `fired = 1` and no full barrier before reading `armed`; no `rmb()` after reading the doorbell. Can lose events on arm64.
+- **Attach order**: the interrupt is set up before the softc pointer and mutex exist; the result of `vchiq_init()` is ignored.
+- **Bulk transfers** (used by `/dev/vchiq` clients, not by audio): user pages above 1 GiB are passed to the firmware unmapped on the Pi 4; cache maintenance runs on the user address; `free()` on busdma memory in error paths; transmit pages stay wired.
+- `smp_mb` is `dmb st` on arm64; `msecs_to_jiffies` makes timeouts 1000 times too short.
+
+- Bulk transfers (pagelists) are not used by the audio driver and are untested **[U]**.
+- HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
+- The Zero 2 W **[U]** (check: the same load; its node is `brcm,bcm2836-vchiq`, now in the table).
 - Why the code is left out of GENERIC **[U]** (check: commit history of `files.arm64` and the mailing list).
