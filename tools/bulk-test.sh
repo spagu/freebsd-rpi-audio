@@ -112,6 +112,8 @@ fi
 total=0
 passed=0
 . "$here/memsnap.sh"
+# Only the driver's own types: the default of memsnap.sh also holds sound and
+# busdma names that other work on the board changes.
 pattern='vchi|vcpagelist'
 work=$(mktemp -d "${TMPDIR:-/tmp}/bulk-test.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT HUP INT TERM

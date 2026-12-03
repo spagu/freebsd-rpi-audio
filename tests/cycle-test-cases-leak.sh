@@ -16,6 +16,16 @@ case_leak_clean() {
 		! grep -q "devbuf\|UMA_Kegs\|bogus" "$work/out"
 }
 
+# The malloc type of the driver is "VCHI" on 15.1; the default pattern of
+# memsnap.sh must watch it (and vcpagelist), not only names with "vchiq".
+case_leak_default_pattern_watches_vchi() {
+	setup
+	run -n 1 leak
+	[ $rc -eq 0 ] &&
+		grep -q "^malloc  *VCHI  *7  *7 " "$work/out" &&
+		grep -q "^malloc  *vcpagelist  *0  *0 " "$work/out"
+}
+
 case_leak_default_count() {
 	setup
 	run leak
