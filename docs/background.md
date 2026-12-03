@@ -15,6 +15,7 @@ Marks: **[M]** measured on a board, **[R]** read in a named source, **[U]** unve
 - The VCHIQ transport is in `sys/contrib/vchiq/` and is listed for arm64 in `sys/conf/files.arm64` as `optional vchiq soc_brcm_bcm2837 fdt` **[R]**.
 - It attaches to `simplebus` (`vchiq_kmod.c`, `DRIVER_MODULE(vchiq, simplebus, ...)`) and matches `brcm,bcm2835-vchiq` and `brcm,bcm2711-vchiq` **[R]**. The string `brcm,bcm2836-vchiq` of the Zero 2 W is not in that table; whether the node carries `brcm,bcm2835-vchiq` as a second string is **[U]** (check: `ofwdump -p` on the node).
 - The audio driver is `sys/arm/broadcom/bcm2835/bcm2835_audio.c`, listed as `optional sound vchiq fdt`; it attaches to `vchiq` and depends on `sound` **[R]**.
+- The armv7 `GENERIC` has `device vchiq` and `device sound` (`sys/arm/conf/GENERIC`), and `files.bcm283x` builds the VCHIQ files and `bcm2835_audio.c` for it **[R]**. A 32-bit board such as the Pi 2 v1.1 (BCM2836) should therefore have sound on stock GENERIC without these modules; that it works is **[U]** (check: `cat /dev/sndstat` and a tone on the jack on such a board).
 - No arm64 kernel configuration under `sys/arm64/conf/` names `vchiq` **[R]**, and `sys/modules/` has no directory for it **[R]**. So the code is compiled only into a custom kernel.
 
 ## What the modules show on the Pi 4
