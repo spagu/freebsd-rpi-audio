@@ -20,6 +20,7 @@ mkdir -p "$build" || exit 1
 
 "$cc" -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O0 --coverage \
 	-o "$build/bulk-test-test" "$here/bulk-test-test.c" \
+	"$here/bulk-test-test-parse.c" "$here/bulk-test-test-data.c" \
 	"$root/tools/bulk-test-lib.c" "$root/tools/bulk-test-args.c" || exit 1
 
 (cd "$build" && ./bulk-test-test) || {
