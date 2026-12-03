@@ -66,7 +66,9 @@ runCase(const struct BulkCase *c, uint32_t seed)
 			what = strerror(err);
 		else if ((what = checkReceive(&rx, c, seed, &at)) == NULL)
 			ok = 1;
-		vcCloseService(handle);
+		/* A service the firmware may still use is not closed. */
+		if (!vcStuck())
+			vcCloseService(handle);
 	} else {
 		what = "service not opened";
 	}
@@ -95,6 +97,13 @@ bulkModeRun(void)
 			ok = runCase(&cases[i], (uint32_t)(r * n + i + 1));
 			bulkTallyAdd(&tally, ok);
 			printf("%s %s\n", ok ? "PASS" : "FAIL", name);
+			if (vcStuck()) {
+				printf("stopped: the firmware did not answer in "
+				    "%u s, the service is left open\n",
+				    bulkOpt.timeoutSec);
+				r = bulkOpt.repeat;
+				break;
+			}
 		}
 	}
 	bulkTallyLine(line, sizeof(line), "run", &tally);
@@ -113,7 +122,8 @@ bulkModeProbe(void)
 	handle = vcOpenService();
 	if (handle != NO_HANDLE) {
 		ok = vcConfigure(handle, BULK_PAGE) == 0;
-		vcCloseService(handle);
+		if (!vcStuck())
+			vcCloseService(handle);
 	}
 	bulkTallyAdd(&tally, ok);
 	bulkTallyLine(line, sizeof(line), "probe", &tally);

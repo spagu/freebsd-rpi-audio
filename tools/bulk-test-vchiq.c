@@ -4,7 +4,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,65 +13,23 @@
 #include "bulk-test-client.h"
 
 #define TEST_VERSION	3	/* VCHIQ_TEST_VER of the vendor test service */
-#define MSG_BUFS	4
-#define COMPLETIONS	8
 
 struct BulkOptions bulkOpt;
 
 static int fd = -1;
-static pthread_t completions;
 
-/* What the completion thread has seen. */
-static pthread_mutex_t seenLock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t seenCond = PTHREAD_COND_INITIALIZER;
-static unsigned messagesSeen;
+/*
+ * Set when the firmware did not answer in time.  The driver waits for the
+ * firmware's reply to a close with no limit (and without a signal for the
+ * wait of the device close at exit), so a service that may still be in use
+ * by the firmware is left open and the run stops.
+ */
+static int stuck;
 
 static void
 ignoreAlarm(int sig)
 {
 	(void)sig;
-}
-
-/*
- * The driver delivers messages and closures only to a thread that waits
- * in AWAIT_COMPLETION; this one counts messages and does nothing else.
- */
-static void *
-completionThread(void *arg)
-{
-	static char store[MSG_BUFS][VCHIQ_SLOT_SIZE];
-	VCHIQ_COMPLETION_DATA_T comp[COMPLETIONS];
-	VCHIQ_AWAIT_COMPLETION_T await;
-	void *bufs[MSG_BUFS];
-	sigset_t set;
-	int i;
-
-	(void)arg;
-	sigemptyset(&set);
-	sigaddset(&set, SIGALRM);
-	pthread_sigmask(SIG_BLOCK, &set, NULL);
-	for (;;) {
-		for (i = 0; i < MSG_BUFS; i++)
-			bufs[i] = store[i];
-		await.count = COMPLETIONS;
-		await.buf = comp;
-		await.msgbufsize = VCHIQ_SLOT_SIZE;
-		await.msgbufcount = MSG_BUFS;
-		await.msgbufs = bufs;
-		if (ioctl(fd, VCHIQ_IOC_AWAIT_COMPLETION, &await) < 0) {
-			if (errno == EINTR)
-				continue;
-			return (NULL);
-		}
-		for (i = 0; i < (int)await.count; i++) {
-			if (comp[i].reason != VCHIQ_MESSAGE_AVAILABLE)
-				continue;
-			pthread_mutex_lock(&seenLock);
-			messagesSeen++;
-			pthread_cond_broadcast(&seenCond);
-			pthread_mutex_unlock(&seenLock);
-		}
-	}
 }
 
 int
@@ -86,32 +43,25 @@ vcConnect(const char *device)
 	fd = open(device, O_RDWR);
 	if (fd < 0 || ioctl(fd, VCHIQ_IOC_CONNECT, NULL) < 0)
 		return (-1);
-	pthread_create(&completions, NULL, completionThread, NULL);
+	vcCompletionStart(fd);
 	return (0);
+}
+
+int
+vcStuck(void)
+{
+	return (stuck);
 }
 
 void
 vcDisconnect(void)
 {
+	/* The shutdown would wait for the services that are still open. */
+	if (stuck)
+		return;
 	ioctl(fd, VCHIQ_IOC_SHUTDOWN, NULL);
-	pthread_join(completions, NULL);
+	vcCompletionJoin();
 	close(fd);
-}
-
-/* Waits until a message has been seen after "before"; 0 when it came. */
-static int
-waitMessage(unsigned before)
-{
-	struct timespec until;
-	int rc = 0;
-
-	clock_gettime(CLOCK_REALTIME, &until);
-	until.tv_sec += bulkOpt.timeoutSec;
-	pthread_mutex_lock(&seenLock);
-	while (messagesSeen == before && rc == 0)
-		rc = pthread_cond_timedwait(&seenCond, &seenLock, &until);
-	pthread_mutex_unlock(&seenLock);
-	return (rc);
 }
 
 unsigned
@@ -137,19 +87,18 @@ vcConfigure(unsigned handle, size_t blocksize)
 	struct BulkEchoConfig cfg;
 	VCHIQ_ELEMENT_T element = { &cfg, sizeof(cfg) };
 	VCHIQ_QUEUE_MESSAGE_T msg = { handle, 1, &element };
-	unsigned before;
+	struct BulkMark mark;
 
 	bulkMakeConfig(&cfg, blocksize, bulkOpt.txOnly);
-	pthread_mutex_lock(&seenLock);
-	before = messagesSeen;
-	pthread_mutex_unlock(&seenLock);
+	bulkWaitMark(&bulkSeen, &mark);
 	if (ioctl(fd, VCHIQ_IOC_QUEUE_MESSAGE, &msg) < 0) {
 		printf("config message: %s\n", strerror(errno));
 		return (-1);
 	}
-	if (waitMessage(before) != 0) {
+	if (bulkWaitMessage(&bulkSeen, &mark, bulkOpt.timeoutSec) != 0) {
 		printf("no reply to the config message in %u s\n",
 		    bulkOpt.timeoutSec);
+		stuck = 1;
 		return (-1);
 	}
 	return (0);
@@ -158,26 +107,51 @@ vcConfigure(unsigned handle, size_t blocksize)
 void
 vcCloseService(unsigned handle)
 {
+	int rc;
+
 	/*
 	 * The command has no size (_IO), so the handle is the argument
 	 * itself: sys_ioctl hands the driver the address of that value.
+	 * The driver waits for the firmware to answer the close; the alarm
+	 * ends that wait when it does not.
 	 */
-	ioctl(fd, VCHIQ_IOC_CLOSE_SERVICE, (void *)(uintptr_t)handle);
+	alarm(bulkOpt.timeoutSec);
+	rc = ioctl(fd, VCHIQ_IOC_CLOSE_SERVICE, (void *)(uintptr_t)handle);
+	alarm(0);
+	if (rc < 0 && errno == EINTR) {
+		printf("close of the service not answered in %u s\n",
+		    bulkOpt.timeoutSec);
+		stuck = 1;
+	}
 }
 
 int
 vcBulk(unsigned handle, unsigned long cmd, uint8_t *data, size_t size)
 {
 	VCHIQ_QUEUE_BULK_TRANSFER_T args;
+	struct BulkMark mark;
 	int rc;
 
+	/*
+	 * Callback mode: the ioctl only queues the transfer, and its end
+	 * arrives as a completion that the wait below limits.  The blocking
+	 * mode waits inside the driver, where the signal of an alarm does
+	 * not end the wait for good.
+	 */
 	memset(&args, 0, sizeof(args));
 	args.handle = handle;
 	args.data = data;
 	args.size = (unsigned)size;
-	args.mode = VCHIQ_BULK_MODE_BLOCKING;
+	args.userdata = &bulkSeen;
+	args.mode = VCHIQ_BULK_MODE_CALLBACK;
+	bulkWaitMark(&bulkSeen, &mark);
 	alarm(bulkOpt.timeoutSec);
 	rc = ioctl(fd, cmd, &args);
 	alarm(0);
-	return (rc < 0 ? errno : 0);
+	if (rc < 0)
+		return (errno);
+	rc = bulkWaitEnded(&bulkSeen, &mark, bulkOpt.timeoutSec);
+	if (rc == ETIMEDOUT)
+		stuck = 1;
+	return (rc);
 }

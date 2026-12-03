@@ -10,8 +10,9 @@
 #   malloc NAME N BYTES   from "vmstat -m", rows whose type name matches
 #   zone NAME N BYTES     from "vmstat -z", rows whose zone name matches
 # PATTERN is an extended regular expression matched case-insensitively
-# against the name (spaces in names become "_").  Default: vchiq, bcm2835,
-# sound, pcm, busdma, bounce.  Returns 1 if a vmstat call fails or prints no
+# against the name (spaces in names become "_").  Default: vchi (the malloc
+# type is "VCHI" [M], which "vchiq" does not match; "vchiq_up" and the like
+# are matched too), vcpagelist, bcm2835, sound, pcm, busdma, bounce.  Returns 1 if a vmstat call fails or prints no
 # wired line.  VMSTAT replaces the command, e.g. by a stub.
 #
 # Formats; -m is [M] on a Zero 2 W (FreeBSD 15.1 GENERIC arm64), -s and -z
@@ -31,7 +32,7 @@
 # ("gone"), one missing from BEFORE as 0 ("new").  DONE of TOTAL cycles is
 # only reported; TOTAL must be at least 1 (growth is divided by it).
 
-memDefaultPattern='vchiq|bcm2835|sound|pcm|busdma|bounce'
+memDefaultPattern='vchi|vcpagelist|bcm2835|sound|pcm|busdma|bounce'
 
 memSnapshot() {
 	snapFile=$1

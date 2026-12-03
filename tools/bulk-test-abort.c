@@ -50,15 +50,16 @@ abortRound(void)
 	p.size = c.size;
 	p.done = 0;
 	p.result = 0;
-	/* The receive is not alarm-limited: it ends only when the close
-	 * aborts it, and this thread then reports. */
+	/* The call waits for the end of the receive, which only the close
+	 * brings (aborted: ECANCELED), or for the timeout; this thread then
+	 * reports. */
 	pthread_create(&thread, NULL, pendingThread, &p);
 	for (i = 0; i < 10; i++)
 		nanosleep(&tenth, NULL);
 	vcCloseService(handle);
 	for (i = 0; i < bulkOpt.timeoutSec * 10 && !p.done; i++)
 		nanosleep(&tenth, NULL);
-	if (!p.done)
+	if (vcStuck() || !p.done)
 		printf("  the pending receive was not released by the close\n");
 	else if (p.result == 0)
 		printf("  the pending receive completed\n");

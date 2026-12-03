@@ -198,13 +198,7 @@
 +	struct pagelist_load *pl;
 +	bus_addr_t addr, base, next;
 +	int addridx, i, run;
- 
--/* There is a potential problem with partial cache lines (pages?)
--** at the ends of the block when reading. If the CPU accessed anything in
--** the same line (page?) then it may have pulled old data into the cache,
--** obscuring the new data underneath. We can solve this by transferring the
--** partial cache lines separately, and allowing the ARM to copy into the
--** cached area.
++
 +	pl = arg;
 +	if (err != 0) {
 +		pl->error = err;
@@ -216,6 +210,13 @@
 +		return;
 +	}
  
+-/* There is a potential problem with partial cache lines (pages?)
+-** at the ends of the block when reading. If the CPU accessed anything in
+-** the same line (page?) then it may have pulled old data into the cache,
+-** obscuring the new data underneath. We can solve this by transferring the
+-** partial cache lines separately, and allowing the ARM to copy into the
+-** cached area.
+-
 -** N.B. This implementation plays slightly fast and loose with the Linux
 -** driver programming rules, e.g. its use of __virt_to_bus instead of
 -** dma_map_single, but it isn't a multi-platform driver and it benefits
@@ -346,7 +347,7 @@
  		err = -ENOMEM;
  		goto failed_load;
  	}
-@@ -471,51 +594,47 @@
+@@ -471,50 +594,46 @@
  	vchiq_log_trace(vchiq_arm_log_level,
  		"create_pagelist - %p (%zu bytes @%p)", pagelist, count, buf);
  
@@ -372,6 +373,16 @@
 +		goto failed_hold;
  	}
  
+-	pagelist->length = count;
+-	pagelist->type = type;
+-	pagelist->offset = offset;
+-
+-	/* Group the pages into runs of contiguous pages */
+-
+-	base_addr = (void *)PHYS_TO_VCBUS(VM_PAGE_TO_PHYS(pages[0]));
+-	next_addr = base_addr + PAGE_SIZE;
+-	addridx = 0;
+-	run = 0;
 +	err = bus_dmamap_create(g_data_dma_tag, 0, &bi->data_dma_map);
 +	if (err != 0) {
 +		vchiq_log_error(vchiq_core_log_level,
@@ -379,7 +390,19 @@
 +		err = -ENOMEM;
 +		goto failed_map;
 +	}
-+
+ 
+-	for (i = 1; i < num_pages; i++) {
+-		addr = (void *)PHYS_TO_VCBUS(VM_PAGE_TO_PHYS(pages[i]));
+-		if ((addr == next_addr) && (run < (PAGE_SIZE - 1))) {
+-			next_addr += PAGE_SIZE;
+-			run++;
+-		} else {
+-			addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
+-			addridx++;
+-			base_addr = addr;
+-			next_addr = addr + PAGE_SIZE;
+-			run = 0;
+-		}
 +	pl.addrs = pagelist->addrs;
 +	pl.num_pages = num_pages;
 +	pl.offset = offset;
@@ -394,39 +417,16 @@
 +		    "cannot load DMA map for bulk data (%d)", err);
 +		err = -ENOMEM;
 +		goto failed_data_load;
-+	}
-+
- 	pagelist->length = count;
- 	pagelist->type = type;
- 	pagelist->offset = offset;
+ 	}
  
--	/* Group the pages into runs of contiguous pages */
--
--	base_addr = (void *)PHYS_TO_VCBUS(VM_PAGE_TO_PHYS(pages[0]));
--	next_addr = base_addr + PAGE_SIZE;
--	addridx = 0;
--	run = 0;
--
--	for (i = 1; i < num_pages; i++) {
--		addr = (void *)PHYS_TO_VCBUS(VM_PAGE_TO_PHYS(pages[i]));
--		if ((addr == next_addr) && (run < (PAGE_SIZE - 1))) {
--			next_addr += PAGE_SIZE;
--			run++;
--		} else {
--			addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
--			addridx++;
--			base_addr = addr;
--			next_addr = addr + PAGE_SIZE;
--			run = 0;
--		}
--	}
--
 -	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
 -	addridx++;
--
++	pagelist->length = count;
++	pagelist->type = type;
++	pagelist->offset = offset;
+ 
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
- 		((pagelist->offset & (g_cache_line_size - 1)) ||
 @@ -524,8 +643,8 @@
  		char *fragments;
  
@@ -453,6 +453,8 @@
 -	pa = pmap_extract(PCPU_GET(curpmap), (vm_offset_t)buf);
 -	dcache_wbinv_poc((vm_offset_t)buf, pa, count);
 -#endif
+-
+-	bus_dmamap_sync(bi->pagelist_dma_tag, bi->pagelist_dma_map, BUS_DMASYNC_PREWRITE);
 +	/*
 +	 * A receive also syncs PREWRITE: a bounce page is copied back in
 +	 * full after the transfer, so it must first hold the user data.
@@ -466,8 +468,6 @@
 +	bus_dmamap_sync(bi->pagelist_dma_tag, bi->pagelist_dma_map,
 +	    BUS_DMASYNC_PREWRITE);
  
--	bus_dmamap_sync(bi->pagelist_dma_tag, bi->pagelist_dma_map, BUS_DMASYNC_PREWRITE);
--
  	bi->pagelist = pagelist;
  
  	return 0;
@@ -485,10 +485,18 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +709,16 @@
+@@ -579,6 +709,24 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
++	/*
++	 * The count is the firmware's (or -1 for an aborted bulk): the page
++	 * index of the tail below comes from it, so it must not pass the
++	 * length of the transfer.
++	 */
++	if (actual > (int)pagelist->length)
++		actual = pagelist->length;
++
 +	/*
 +	 * Make what the firmware wrote visible, and copy bounce pages back,
 +	 * before the fragments are copied over the partial cache lines.
@@ -502,7 +510,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +742,12 @@
+@@ -602,7 +750,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -516,7 +524,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,12 +760,15 @@
+@@ -615,12 +768,15 @@
  		up(&g_free_fragments_sema);
  	}
  

@@ -77,6 +77,8 @@ case $1 in
 	echo "     pcm buf $((5 + $(v gm)))   1024       30  64"
 	echo "       devbuf    900 102400     5000  16,32,64"
 	echo "      vchiq_x      0      0        0"
+	echo "         VCHI      7   3968      499  64,256,512,1024"
+	echo "   vcpagelist      0      0        0"
 	;;
 -z)
 	echo "ITEM                   SIZE  LIMIT     USED     FREE      REQ     FAIL SLEEP XDOMAIN"

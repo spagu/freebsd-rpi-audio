@@ -28,7 +28,7 @@ for c in case_refuse_passes case_refuse_fails_when_vchiq_goes \
     case_cycles_second_pcm_fails case_cycles_play_fails \
     case_cycles_no_pcm_waits_10s case_cycles_load_fails \
     case_cycles_unload_fails case_playing_pass case_playing_busy_retried \
-    case_playing_refused_fails case_leak_clean case_leak_default_count \
+    case_playing_refused_fails case_leak_clean case_leak_default_pattern_watches_vchi case_leak_default_count \
     case_leak_initial_load_and_warmup_option case_leak_malloc_grows \
     case_leak_zone_grows case_leak_wired_over_threshold \
     case_leak_wired_under_threshold case_leak_threshold_option \

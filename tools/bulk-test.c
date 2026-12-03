@@ -22,13 +22,22 @@
  *        tools/bulk-test.sh checks in the page counters.
  *
  * Source files: this one (main), bulk-test-args.c (command line),
- * bulk-test-lib.c (cases, patterns, tally), bulk-test-vchiq.c (the
- * device), bulk-test-run.c (run and probe), bulk-test-abort.c (abort).
+ * bulk-test-lib.c (cases, patterns, tally), bulk-test-wait.c (counters and
+ * timed waits), bulk-test-completion.c (completion thread),
+ * bulk-test-vchiq.c (the device), bulk-test-run.c (run and probe),
+ * bulk-test-abort.c (abort).
  *
  * Build on the board (SYSDIR is the sys/ of the FreeBSD tree):
  *   cc -O2 -Wall -Werror -I$SYSDIR/contrib/vchiq -I$SYSDIR/contrib/vchiq/interface/vchiq_arm \
  *      -o bulk-test bulk-test.c bulk-test-args.c bulk-test-lib.c \
- *      bulk-test-vchiq.c bulk-test-run.c bulk-test-abort.c -lpthread
+ *      bulk-test-wait.c bulk-test-completion.c bulk-test-vchiq.c \
+ *      bulk-test-run.c bulk-test-abort.c -lpthread
+ *
+ * -t limits every wait for the firmware: the reply to the configuration
+ * message, the end of a bulk transfer (queued in callback mode, so the
+ * wait is a timed wait here) and the close of a service.  When one of them
+ * times out the service is left open, the run stops ("stopped: ...") and
+ * the exit status is 1: closing would wait for the firmware without limit.
  *
  * Exit status: 0 every run passed, 1 a run failed, 64 bad arguments,
  * 69 the device could not be used.

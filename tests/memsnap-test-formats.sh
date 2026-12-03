@@ -23,6 +23,18 @@ malloc sound_buf 3 4096
 malloc VCHIQ_up 0 0" ]
 }
 
+case_snapshot_default_pattern() {
+	fixtureBytes
+	printf '%s\n' '   vcpagelist   2   2048  4 64' >> "$FIX/vmstat-m"
+	( . "$helper"; memSnapshot "$work/s" ) || return 1
+	[ "$(cat "$work/s")" = "wired pages 12345 0
+malloc VCHI 7 3968
+malloc sound_buf 3 4096
+malloc VCHIQ_up 0 0
+malloc vcpagelist 2 2048
+zone busdma_bounce 2 8192" ]
+}
+
 case_snapshot_bytes_header_ignored() {
 	fixtureBytes
 	( . "$helper"; memSnapshot "$work/s" 'type|memory|req' ) || return 1
