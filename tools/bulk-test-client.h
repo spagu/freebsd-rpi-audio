@@ -12,6 +12,8 @@
 #error "bulk-test talks to /dev/vchiq and builds only on FreeBSD"
 #endif
 
+#include <sys/ioctl.h>	/* _IOWR in vchiq_ioctl.h */
+
 #include <stddef.h>
 #include <stdint.h>
 
