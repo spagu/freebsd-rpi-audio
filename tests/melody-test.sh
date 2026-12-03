@@ -18,7 +18,9 @@ rm -rf "$build"
 mkdir -p "$build" || exit 1
 
 "$cc" -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O0 --coverage \
-	-o "$build/melody-test" "$here/melody-test.c" "$root/tools/melody-synth.c" -lm ||
+	-o "$build/melody-test" "$here/melody-test.c" "$here/melody-test-util.c" \
+	"$here/melody-test-synth.c" "$here/melody-test-parse.c" \
+	"$root/tools/melody-synth.c" -lm ||
 	exit 1
 
 (cd "$build" && ./melody-test) || {
