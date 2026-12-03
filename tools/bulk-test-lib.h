@@ -1,8 +1,9 @@
 /*
- * Kernel-independent parts of bulk-test: command line, the table of
- * sizes and offsets, test patterns, comparison, and the tally printed as
- * "N of M".  Nothing here touches /dev/vchiq; tools/bulk-test.c does that,
- * and tests/bulk-test-test.c tests this file on any host.
+ * Kernel-independent parts of bulk-test: command line (bulk-test-args.c),
+ * the table of sizes and offsets, test patterns, comparison, and the tally
+ * printed as "N of M" (bulk-test-lib.c).  Nothing here touches
+ * /dev/vchiq; tools/bulk-test-client.h does that, and
+ * tests/bulk-test-test.c tests both .c files on any host.
  */
 
 #ifndef BULK_TEST_LIB_H
