@@ -1,4 +1,4 @@
-# Top-level targets; portable to BSD make and GNU make.
-
 test:
 	sh tests/prepare-src-test.sh
+	sh tests/melody-test.sh
+	sh tests/play-test-test.sh
