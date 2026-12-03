@@ -50,7 +50,19 @@ transport, and creates the device node
 .Pa /dev/vchiq .
 The device node is owned by root, group wheel, mode 0600.
 .Pp
-The driver has no sysctl variables and no tunables.
+The driver has one sysctl variable, also a loader tunable:
+.Bl -tag -width indent
+.It Va hw.vchiq.bulk_debug
+Default 0.
+When set to 1, every bulk transfer prints, before its message is queued,
+the physical and bus address of its pagelist, its length, type and offset,
+the message payload, and each page entry with the address it decodes to and
+how many of its pages busdma replaced by a bounce page.
+The lines start with
+.Dq vchiq bulk:
+and go to the console and
+.Xr dmesg 8 .
+.El
 .Ss Unloading
 .Nm
 cannot be unloaded.
@@ -68,7 +80,8 @@ all fail, the console shows
 and the driver stays loaded and keeps working.
 Removing it takes a reboot.
 .Sh LOADER TUNABLES
-None.
+.Va hw.vchiq.bulk_debug
+(see above).
 .Sh FILES
 .Bl -tag -width ".Pa /boot/modules/vchiq.ko" -compact
 .It Pa /dev/vchiq
