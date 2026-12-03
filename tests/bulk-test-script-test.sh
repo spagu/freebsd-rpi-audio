@@ -1,5 +1,6 @@
 #!/bin/sh
-# Host tests for tools/bulk-test.sh.  The client, vmstat, sysctl and sleep
+# Host tests for tools/bulk-test.sh (with tools/memsnap.sh).  The client,
+# vmstat, sysctl and sleep
 # are stubs, so no board and no /dev/vchiq are needed.  The stub client
 # switches the stub counters from "before" to "after" when it runs.  Prints
 # PASS/FAIL per case and "N of M passed" at the end; exit status is
@@ -58,7 +59,7 @@ setup() {
 	for ph in before after; do
 		printf '   1000 pages wired down\n    500 pages free\n' > "$STUB_DIR/vmstat-s.$ph"
 		printf 'vcpagelist 0 0K 12 64\nVCHI 7 3K 107 64\nfoo 1 1K 1 1\n' > "$STUB_DIR/vmstat-m.$ph"
-		printf 'vchiq_zone 64 0 0 0 0 0 0\n' > "$STUB_DIR/vmstat-z.$ph"
+		printf 'vchiq_zone:  64, 0, 2, 5, 100, 0, 0\n' > "$STUB_DIR/vmstat-z.$ph"
 		echo 10 > "$STUB_DIR/bounced.$ph"
 	done
 }
@@ -84,20 +85,20 @@ case_run_passes() {
 	setup
 	run run
 	[ $rc -eq 0 ] &&
-		grep -q "^run: 3 of 3 passed$" "$work/out" &&
+		grep -q "^run: 4 of 4 passed$" "$work/out" &&
 		grep -q "^PASS client run$" "$work/out" &&
-		grep -q "^PASS wired pages returned (grew by 0, allowed 64)$" "$work/out" &&
-		grep -q "^PASS vcpagelist in use returned (grew by 0)$" "$work/out" &&
+		grep -q "^PASS leak verdict: 1 of 1 cycles, no type or zone grew, wired +0 pages (limit 64)$" "$work/out" &&
+		grep -q "^PASS memory returned$" "$work/out" &&
 		grep -q "^-m run -p quick -r 1 -s echo -t 10 *$" "$STUB_DIR/client.args"
 }
 
-case_prints_counters_before_and_after() {
+case_prints_table_of_matched_types() {
 	setup
 	run run
-	grep -q "^before: wired 1000, free 500, vcpagelist in use 0, bounced 10$" "$work/out" &&
-		grep -q "^after: wired 1000, free 500, vcpagelist in use 0, bounced 10$" "$work/out" &&
-		grep -q "^before vmstat -m: VCHI 7" "$work/out" &&
-		grep -q "^after vmstat -z: vchiq_zone" "$work/out" &&
+	grep -q "^malloc *vcpagelist *0 *0 *+0" "$work/out" &&
+		grep -q "^malloc *VCHI *7 *7 *+0" "$work/out" &&
+		grep -q "^zone *vchiq_zone *2 *2 *+0" "$work/out" &&
+		! grep -q "^malloc *foo" "$work/out" &&
 		grep -q "^bounce pages used in the 1 GiB zone: 0$" "$work/out"
 }
 
@@ -113,7 +114,7 @@ case_no_bounce_zone() {
 	touch "$STUB_DIR/nozone"
 	run run
 	[ $rc -eq 0 ] &&
-		grep -q "^after: wired 1000, free 500, vcpagelist in use 0, bounced 0$" "$work/out"
+		grep -q "^bounce pages used in the 1 GiB zone: 0$" "$work/out"
 }
 
 case_options_reach_client() {
@@ -128,7 +129,7 @@ case_client_failure() {
 	run run
 	[ $rc -eq 1 ] &&
 		grep -q "^FAIL client run$" "$work/out" &&
-		grep -q "^run: 2 of 3 passed$" "$work/out"
+		grep -q "^run: 3 of 4 passed$" "$work/out"
 }
 
 case_wired_leak_fails() {
@@ -136,14 +137,15 @@ case_wired_leak_fails() {
 	printf '   1300 pages wired down\n    200 pages free\n' > "$STUB_DIR/vmstat-s.after"
 	run run
 	[ $rc -eq 1 ] &&
-		grep -q "^FAIL wired pages returned (grew by 300, allowed 64)$" "$work/out"
+		grep -q "^FAIL leak verdict: 1 of 1 cycles, wired +300 pages (limit 64)$" "$work/out" &&
+		grep -q "^FAIL memory returned$" "$work/out"
 }
 
 case_wired_allowance() {
 	setup
 	printf '   1300 pages wired down\n    200 pages free\n' > "$STUB_DIR/vmstat-s.after"
 	run -w 300 run
-	[ $rc -eq 0 ] && grep -q "^PASS wired pages returned (grew by 300, allowed 300)$" "$work/out"
+	[ $rc -eq 0 ] && grep -q "^PASS leak verdict: .*wired +300 pages (limit 300)$" "$work/out"
 }
 
 case_wired_shrink_passes() {
@@ -155,25 +157,35 @@ case_wired_shrink_passes() {
 
 case_malloc_leak_fails() {
 	setup
-	printf 'vcpagelist 3 1K 15 64\n' > "$STUB_DIR/vmstat-m.after"
-	run run
+	printf 'vcpagelist 3 1K 15 64\nVCHI 7 3K 107 64\n' > "$STUB_DIR/vmstat-m.after"
+	run -r 3 run
 	[ $rc -eq 1 ] &&
-		grep -q "^FAIL vcpagelist in use returned (grew by 3)$" "$work/out"
+		grep -q "^FAIL leak verdict: 3 of 3 cycles, malloc vcpagelist +3 in use (1.00 per cycle), " "$work/out"
 }
 
-case_missing_counters_read_as_zero() {
+case_zone_leak_fails() {
 	setup
-	for ph in before after; do : > "$STUB_DIR/vmstat-s.$ph"; : > "$STUB_DIR/vmstat-m.$ph"; done
+	printf 'vchiq_zone:  64, 0, 9, 0, 107, 0, 0\n' > "$STUB_DIR/vmstat-z.after"
 	run run
-	[ $rc -eq 0 ] &&
-		grep -q "^before: wired , free , vcpagelist in use 0, bounced 10$" "$work/out"
+	[ $rc -eq 1 ] &&
+		grep -q "^FAIL leak verdict: .*zone vchiq_zone +7 in use" "$work/out"
+}
+
+case_missing_wired_line_fails() {
+	setup
+	for ph in before after; do : > "$STUB_DIR/vmstat-s.$ph"; done
+	run run
+	[ $rc -eq 1 ] &&
+		grep -q "^FAIL memory snapshot before$" "$work/out" &&
+		grep -q "^FAIL memory snapshot after$" "$work/out"
 }
 
 case_abort_mode() {
 	setup
 	run -a 2 abort
 	[ $rc -eq 0 ] &&
-		grep -q "^abort: 3 of 3 passed$" "$work/out" &&
+		grep -q "^abort: 4 of 4 passed$" "$work/out" &&
+		grep -q "^PASS leak verdict: 2 of 2 cycles" "$work/out" &&
 		grep -q "^-m abort -a 2 -s echo -t 10 *$" "$STUB_DIR/client.args"
 }
 
@@ -181,23 +193,23 @@ case_abort_leak_fails() {
 	setup
 	printf '   1100 pages wired down\n    400 pages free\n' > "$STUB_DIR/vmstat-s.after"
 	run -w 10 abort
-	[ $rc -eq 1 ] && grep -q "^FAIL wired pages returned (grew by 100, allowed 10)$" "$work/out"
+	[ $rc -eq 1 ] && grep -q "^FAIL leak verdict: 5 of 5 cycles, wired +100 pages (limit 10)$" "$work/out"
 }
 
 case_probe_mode() {
 	setup
 	run -s func probe
 	[ $rc -eq 0 ] &&
-		grep -q "^probe: 1 of 1 passed$" "$work/out" &&
+		grep -q "^probe: 3 of 3 passed$" "$work/out" &&
 		grep -q "^-m probe -s func -t 10 *$" "$STUB_DIR/client.args" &&
-		! grep -q "wired pages returned" "$work/out"
+		! grep -q "memory returned" "$work/out"
 }
 
 case_probe_failure() {
 	setup
 	echo 1 > "$STUB_DIR/client.rc"
 	run probe
-	[ $rc -eq 1 ] && grep -q "^probe: 0 of 1 passed$" "$work/out"
+	[ $rc -eq 1 ] && grep -q "^probe: 2 of 3 passed$" "$work/out"
 }
 
 case_missing_client() {
@@ -220,11 +232,11 @@ case_bad_arguments() {
 	done
 }
 
-for c in case_run_passes case_prints_counters_before_and_after \
+for c in case_run_passes case_prints_table_of_matched_types \
     case_bounce_delta case_no_bounce_zone case_options_reach_client \
     case_client_failure case_wired_leak_fails case_wired_allowance \
     case_wired_shrink_passes case_malloc_leak_fails \
-    case_missing_counters_read_as_zero case_abort_mode \
+    case_zone_leak_fails case_missing_wired_line_fails case_abort_mode \
     case_abort_leak_fails case_probe_mode case_probe_failure \
     case_missing_client case_bad_arguments; do
 	run_case "$c"

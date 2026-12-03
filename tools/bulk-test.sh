@@ -22,17 +22,16 @@
 # -x          transmit only, no echo
 # -w pages    growth of wired pages allowed after the run (default 64)
 #
-# After the client ends, the wired pages and the "vcpagelist" malloc type of
-# the driver must be back near where they were.  The free page count is
-# printed but not judged: other work on the board moves it.  The lines of "vmstat -m" and
-# "vmstat -z" that name vchiq, and the busdma bounce counter of the 1 GiB
-# zone, are printed before and after.  Whether the user pages of a transfer
+# After the client ends, memSnapshot and memCompare (tools/memsnap.sh) judge
+# the memory: no malloc type or UMA zone whose name matches "vchi" or
+# "vcpagelist" may hold more in use than before, and wired pages may grow by
+# at most -w.  The busdma bounce counter of the 1 GiB zone is printed.  Whether the user pages of a transfer
 # lie above 1 GiB cannot be chosen from userland: a bounce count that grows
 # shows that busdma copied pages through bounce pages, which it does for
 # memory the VideoCore cannot reach.
 #
 # Build the client first (see the head of bulk-test.c); BULKTEST names it.
-# Environment: BULKTEST, VMSTAT, SYSCTL and SLEEP replace the commands, e.g.
+# Environment: BULKTEST, VMSTAT (read by memsnap.sh), SYSCTL and SLEEP replace the commands, e.g.
 # by stubs in host tests.
 #
 # Exit status: 0 every step passed, 1 a step failed, 64 bad arguments,
@@ -42,7 +41,6 @@ set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
 bulktest=${BULKTEST:-$here/bulk-test}
-vmstat=${VMSTAT:-vmstat}
 sysctl=${SYSCTL:-sysctl}
 sleep=${SLEEP:-sleep}
 
@@ -100,6 +98,10 @@ fi
 
 total=0
 passed=0
+. "$here/memsnap.sh"
+pattern='vchi|vcpagelist'
+work=$(mktemp -d "${TMPDIR:-/tmp}/bulk-test.XXXXXX") || exit 1
+trap 'rm -rf "$work"' EXIT HUP INT TERM
 
 # step NAME COMMAND...: runs COMMAND, counts it, prints PASS or FAIL.
 step() {
@@ -114,44 +116,31 @@ step() {
 	fi
 }
 
-# snapshot PREFIX: sets PREFIXWired, PREFIXFree, PREFIXList (in use count of
-# the vcpagelist malloc type) and PREFIXBounced (1 GiB busdma zone).
-snapshot() {
-	p=$1
-	wired=$($vmstat -s | awk '/pages wired down$/ { print $1; exit }')
-	free=$($vmstat -s | awk '/ pages free$/ { print $1; exit }')
-	list=$($vmstat -m | awk '$1 == "vcpagelist" { print $2; exit }')
+# bounced: pages bounced so far in the busdma zone below 1 GiB, 0 without one.
+bounced() {
 	zone=$($sysctl hw.busdma 2>/dev/null |
 	    awk '/\.lowaddr: 0x3fffffff$/ { sub(/\.lowaddr.*/, ""); print; exit }')
-	bounced=0
-	[ -n "$zone" ] && bounced=$($sysctl -n "$zone.total_bounced" 2>/dev/null)
-	eval "${p}Wired=\${wired:-0} ${p}Free=\${free:-0} ${p}List=\${list:-0} ${p}Bounced=\${bounced:-0}"
-	echo "$p: wired $wired, free $free, vcpagelist in use ${list:-0}, bounced ${bounced:-0}"
-	$vmstat -m | grep -i vchi | sed "s/^/$p vmstat -m: /"
-	$vmstat -z | grep -i vchi | sed "s/^/$p vmstat -z: /"
+	count=0
+	[ -n "$zone" ] && count=$($sysctl -n "$zone.total_bounced" 2>/dev/null)
+	echo "${count:-0}"
 }
 
-# atMost VALUE LIMIT: succeeds when VALUE is at most LIMIT.
-atMost() {
-	[ "$1" -le "$2" ]
-}
-
-snapshot before
 case $mode in
-run) args="-m run -p $profile -r $repeat" ;;
+run) args="-m run -p $profile -r $repeat" rounds=$repeat ;;
 abort) args="-m abort -a $rounds" ;;
 probe) args="-m probe" ;;
 esac
+beforeBounced=$(bounced)
+step "memory snapshot before" memSnapshot "$work/before" "$pattern"
 # shellcheck disable=SC2086
 step "client $mode" "$bulktest" $args -s "$service" -t "$timeout" $txOnly
 $sleep 1
-snapshot after
+step "memory snapshot after" memSnapshot "$work/after" "$pattern"
+afterBounced=$(bounced)
 
 if [ "$mode" != probe ]; then
-	step "wired pages returned (grew by $((afterWired - beforeWired)), allowed $allowance)" \
-	    atMost $((afterWired - beforeWired)) "$allowance"
-	step "vcpagelist in use returned (grew by $((afterList - beforeList)))" \
-	    atMost $((afterList - beforeList)) 0
+	step "memory returned" memCompare "$work/before" "$work/after" \
+	    "$allowance" "$rounds" "$rounds"
 fi
 echo "bounce pages used in the 1 GiB zone: $((afterBounced - beforeBounced))"
 
