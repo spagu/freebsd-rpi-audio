@@ -1,0 +1,196 @@
+--- a/sys/arm/broadcom/bcm2835/bcm2835_audio.c
++++ b/sys/arm/broadcom/bcm2835/bcm2835_audio.c
+@@ -314,10 +314,16 @@
+ 	int success;
+ 
+ 	if (sc->vchi_handle != VCHIQ_SERVICE_HANDLE_INVALID) {
++		/*
++		 * A successful close drops the use count taken at open and
++		 * frees the handle (vchiq_shim.c, vchiq_core.c), so the
++		 * handle is released only when the close fails.
++		 */
+ 		success = vchi_service_close(sc->vchi_handle);
+-		if (success != 0)
++		if (success != 0) {
+ 			printf("vchi_service_close failed: %d\n", success);
+-		vchi_service_release(sc->vchi_handle);
++			vchi_service_release(sc->vchi_handle);
++		}
+ 		sc->vchi_handle = VCHIQ_SERVICE_HANDLE_INVALID;
+ 	}
+ 
+@@ -499,18 +505,22 @@
+ 	ch->playback_state = PLAYBACK_IDLE;
+ 
+ 	while (1) {
+-		if (sc->worker_state != WORKER_RUNNING)
+-			break;
+-
+ 		BCM2835_AUDIO_LOCK(sc);
+ 		/*
+ 		 * wait until there are flags set or buffer is ready
+-		 * to consume more samples
++		 * to consume more samples.  The state is checked in the
++		 * loop: detach only changes it, and an idle worker would
++		 * otherwise go back to sleep and never exit.
+ 		 */
+-		while ((sc->flags_pending == 0) &&
++		while (sc->worker_state == WORKER_RUNNING &&
++		    (sc->flags_pending == 0) &&
+ 		    bcm2835_audio_buffer_should_sleep(ch)) {
+ 			cv_wait_sig(&sc->worker_cv, &sc->lock);
+ 		}
++		if (sc->worker_state != WORKER_RUNNING) {
++			BCM2835_AUDIO_UNLOCK(sc);
++			break;
++		}
+ 		flags = sc->flags_pending;
+ 		/* Clear pending flags */
+ 		sc->flags_pending = 0;
+@@ -581,7 +591,15 @@
+ 		BCM2835_AUDIO_UNLOCK(sc);
+ 	}
+ 
++	/*
++	 * Only this thread talks to the firmware about playback, so it
++	 * stops a running stream before detach closes the service.
++	 */
++	if (ch->playback_state == PLAYBACK_PLAYING)
++		bcm2835_audio_stop(ch);
++
+ 	BCM2835_AUDIO_LOCK(sc);
++	ch->playback_state = PLAYBACK_IDLE;
+ 	sc->worker_state = WORKER_STOPPED;
+ 	cv_signal(&sc->worker_cv);
+ 	BCM2835_AUDIO_UNLOCK(sc);
+@@ -598,6 +616,8 @@
+ 	if (kproc_create(bcm2835_audio_worker, (void*)sc, &newp, 0, 0,
+ 	    "bcm2835_audio_worker") != 0) {
+ 		printf("failed to create bcm2835_audio_worker\n");
++		/* Detach waits only for a worker that exists. */
++		sc->worker_state = WORKER_STOPPED;
+ 	}
+ }
+ 
+@@ -856,6 +876,13 @@
+ bcm2835_audio_identify(driver_t *driver, device_t parent)
+ {
+ 
++	/*
++	 * Detach leaves the pcm child on vchiq, and identify runs again
++	 * on every load of this module; a second child would attach a
++	 * second driver instance to the one audio service.
++	 */
++	if (device_find_child(parent, "pcm", DEVICE_UNIT_ANY) != NULL)
++		return;
+ 	BUS_ADD_CHILD(parent, 0, "pcm", 0);
+ }
+ 
+@@ -919,6 +946,8 @@
+ 	    "bcm_audio_lock", MTX_DEF);
+ 	cv_init(&sc->worker_cv, "worker_cv");
+ 	sc->vchi_handle = VCHIQ_SERVICE_HANDLE_INVALID;
++	/* WORKER_RUNNING is 0; there is no worker until delayed_init. */
++	sc->worker_state = WORKER_STOPPED;
+ 
+ 	/*
+ 	 * We need interrupts enabled for VCHI to work properly,
+@@ -945,13 +974,26 @@
+ 
+ 	/* Stop worker thread */
+ 	BCM2835_AUDIO_LOCK(sc);
+-	sc->worker_state = WORKER_STOPPING;
+-	cv_signal(&sc->worker_cv);
+-	/* Wait for thread to exit */
++	if (sc->worker_state == WORKER_RUNNING) {
++		sc->worker_state = WORKER_STOPPING;
++		cv_signal(&sc->worker_cv);
++	}
++	/*
++	 * Wait for thread to exit.  cv_wait, not cv_wait_sig: a signal
++	 * to the process running kldunload would only make this spin.
++	 */
+ 	while (sc->worker_state != WORKER_STOPPED)
+-		cv_wait_sig(&sc->worker_cv, &sc->lock);
++		cv_wait(&sc->worker_cv, &sc->lock);
+ 	BCM2835_AUDIO_UNLOCK(sc);
+ 
++	/*
++	 * Close the service before the channels and the lock go away: the
++	 * vchiq slot handler thread runs bcm2835_audio_callback(), which
++	 * takes sc->lock and calls chn_intr() for COMPLETE messages that
++	 * may still be on their way.
++	 */
++	bcm2835_audio_release(sc);
++
+ 	r = pcm_unregister(dev);
+ 	if (r)
+ 		return r;
+@@ -959,8 +1001,6 @@
+ 	mtx_destroy(&sc->lock);
+ 	cv_destroy(&sc->worker_cv);
+ 
+-	bcm2835_audio_release(sc);
+-
+     	free(sc, M_DEVBUF);
+ 
+ 	return 0;
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
+@@ -99,7 +99,6 @@
+ 
+ /* 
+  * Extern functions */
+-void vchiq_exit(void);
+ int vchiq_init(void);
+ 
+ extern VCHIQ_STATE_T g_state;
+@@ -240,26 +239,34 @@
+ 	return (err);
+ }
+ 
++/*
++ * Detach is always refused: attach succeeds only after vchiq_init(), and
++ * from then on the shared memory cannot be taken back.
++ *
++ * - vchiq_init() gives the bus address of the slots to the firmware over
++ *   the mailbox, and this code has no message that makes the firmware
++ *   stop using them; freeing the slots would let it write into memory
++ *   the kernel has reused.
++ * - The slot handler, recycle and sync threads (vchiq_core.c) and the
++ *   keepalive thread (vchiq_arm.c) loop for ever, have no stop request
++ *   and are not joined, so they would run on in freed module text.
++ *
++ * Refusing here also refuses the module: devclass_delete_driver() stops
++ * on the error, so "kldunload vchiq" fails with EBUSY and everything stays
++ * as it was.  The children (pcm from bcm2835_audio) are not detached first,
++ * as detaching them and then refusing would only take the sound away;
++ * they are detached when their own module is unloaded.  bcm_vchiq_sc
++ * stays set because the device stays attached.
++ */
+ static int
+ bcm_vchiq_detach(device_t dev)
+ {
+-	struct bcm_vchiq_softc *sc = device_get_softc(dev);
+-
+-	vchiq_exit();
+ 
+-	if (sc->intr_hl)
+-                bus_teardown_intr(dev, sc->irq_res, sc->intr_hl);
+-	bus_release_resource(dev, SYS_RES_IRQ, 0,
+-		sc->irq_res);
+-	bus_release_resource(dev, SYS_RES_MEMORY, 0,
+-		sc->mem_res);
+-
+-	mtx_destroy(&sc->lock);
+-
+-	return (0);
++	device_printf(dev,
++	    "cannot detach: the firmware keeps using the shared memory\n");
++	return (EBUSY);
+ }
+ 
+-
+ static device_method_t bcm_vchiq_methods[] = {
+ 	DEVMETHOD(device_probe,		bcm_vchiq_probe),
+ 	DEVMETHOD(device_attach,	bcm_vchiq_attach),
