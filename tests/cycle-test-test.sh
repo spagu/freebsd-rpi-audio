@@ -36,6 +36,7 @@ for c in case_refuse_passes case_refuse_fails_when_vchiq_goes \
     case_leak_pattern_option case_leak_vmstat_fails \
     case_leak_vmstat_no_wired_line case_leak_vmstat_fails_after \
     case_leak_vchiq_not_loaded case_leak_cycle_fails case_leak_no_tempdir \
+    case_leak_default_warmup_unmeasured case_leak_usage_documents_warmup \
     case_bad_arguments; do
 	run_case "$c"
 done

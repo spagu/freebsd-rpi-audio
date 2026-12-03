@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `tools/memsnap.sh`: `vmstat -m` on FreeBSD 15.1 arm64 prints Memory in bytes without a `K` **[M]** (Zero 2 W, e.g. `VCHI 7 3968 499 64,256,512,1024`), so no malloc type matched and the leak verdict judged only wired pages. Memory is now read as bytes, with an optional `K` (older format, times 1024); the bytes column stays in bytes. Host test 16 of 16 (was 11), cases in `tests/memsnap-test-formats.sh`.
+- `tools/cycle-test.sh leak`: default warm-up raised from 3 to 5 cycles (`-w` unchanged). On a cold board the first 100 reloads wired +292 pages and later 100 only +30 (first-use settling; idle and play-only controls flat) **[M]**, so the default limit of 64 failed a healthy board. Host test 33 of 33 (was 31).
+
 ### Added
 - `make all install deinstall` at the top: modules to `/boot/modules` (with `kldxref`), manual pages to `/usr/local/share/man/man4`, `DESTDIR` honoured; checked into a staging directory on the Pi 4.
 - `man/vchiq.4`, `man/bcm2835_audio.4`: loading, hardware, sysctls, unload behaviour, limits; `mandoc -T lint -W warning` clean.

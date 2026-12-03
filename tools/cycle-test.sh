@@ -26,7 +26,8 @@
 #
 # -n count    cycles of "cycles", "playing" or "leak" (default 20; 100 for
 #             leak unless given)
-# -w cycles   warm-up cycles of "leak" before the first snapshot (default 3)
+# -w cycles   warm-up cycles of "leak" before the first snapshot (default 5);
+#             first-use allocations of a cold board settle there [M]
 # -t pages    wired pages growth that "leak" tolerates (default 64)
 # -p regex    malloc types and zones "leak" watches (default in memsnap.sh)
 # -a path     bcm2835_audio.ko to load (default bcm2835_audio)
@@ -66,7 +67,7 @@ audio=bcm2835_audio
 unit=0
 output=
 seconds=1
-warmup=3
+warmup=5
 threshold=64
 pattern=
 

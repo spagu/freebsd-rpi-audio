@@ -6,10 +6,10 @@ case_leak_clean() {
 	run -n 3 leak
 	[ $rc -eq 0 ] &&
 		grep -q "^PASS leak verdict: 3 of 3 cycles, no type or zone grew, wired +0 pages (limit 64)$" "$work/out" &&
-		grep -q "^leak: 10 of 10 passed$" "$work/out" &&
-		grep -q "^PASS warm-up 3$" "$work/out" &&
+		grep -q "^leak: 12 of 12 passed$" "$work/out" &&
+		grep -q "^PASS warm-up 5$" "$work/out" &&
 		! grep -q "initial load" "$work/out" &&
-		[ "$(lines "$STUB_DIR/loads")" = 6 ] &&
+		[ "$(lines "$STUB_DIR/loads")" = 8 ] &&
 		grep -q "^malloc  *vchiq  *10  *10  *+0  *+0$" "$work/out" &&
 		grep -q "^malloc  *pcm_buf  *5  *5 " "$work/out" &&
 		grep -q "^zone  *busdma_bounce  *2  *2 " "$work/out" &&
@@ -20,7 +20,7 @@ case_leak_default_count() {
 	setup
 	run leak
 	[ $rc -eq 0 ] &&
-		grep -q "^leak: 107 of 107 passed$" "$work/out" &&
+		grep -q "^leak: 109 of 109 passed$" "$work/out" &&
 		grep -q "100 of 100 cycles" "$work/out"
 }
 
@@ -59,7 +59,7 @@ case_leak_wired_over_threshold() {
 	echo 30 > "$STUB_DIR/grow.w"
 	run -n 3 leak
 	[ $rc -eq 1 ] &&
-		grep -q "^wired  *pages  *10090  *10180  *+90 " "$work/out" &&
+		grep -q "^wired  *pages  *10150  *10240  *+90 " "$work/out" &&
 		grep -q "^FAIL leak verdict: 3 of 3 cycles, wired +90 pages (limit 64)$" "$work/out"
 }
 
@@ -115,8 +115,8 @@ case_leak_vmstat_fails() {
 		run -n 2 leak
 		[ $rc -eq 1 ] &&
 			grep -q "^FAIL snapshot before$" "$work/out" &&
-			grep -q "^leak: 4 of 5 passed$" "$work/out" || return 1
-		[ "$(lines "$STUB_DIR/loads")" = 3 ] || return 1
+			grep -q "^leak: 6 of 7 passed$" "$work/out" || return 1
+		[ "$(lines "$STUB_DIR/loads")" = 5 ] || return 1
 	done
 }
 
@@ -154,6 +154,25 @@ case_leak_cycle_fails() {
 	[ $rc -eq 1 ] &&
 		grep -q "^FAIL warm-up 1$" "$work/out" &&
 		grep -q "^PASS leak verdict: 0 of 2 cycles" "$work/out"
+}
+
+# The warm-up cycles are not measured: growth there stays out of the verdict.
+case_leak_default_warmup_unmeasured() {
+	setup
+	echo 10 > "$STUB_DIR/grow.w"
+	run -n 3 leak
+	[ $rc -eq 0 ] &&
+		grep -q "^PASS warm-up 5$" "$work/out" &&
+		! grep -q "warm-up 6" "$work/out" &&
+		grep -q "wired +30 pages (limit 64)" "$work/out" &&
+		[ "$(lines "$STUB_DIR/loads")" = 8 ]
+}
+
+case_leak_usage_documents_warmup() {
+	setup
+	run -w x leak
+	[ $rc -eq 64 ] && grep -q -- "-w warmup" "$work/out" &&
+		grep "^# -w cycles" "$script" | grep -q "default 5"
 }
 
 case_leak_no_tempdir() {
