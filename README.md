@@ -19,7 +19,7 @@ The in-tree VCHIQ code was written for 32-bit arm and does not build on arm64. T
 
 - **0001**: shared-memory structures without pointers, 32-bit pagelists, arm64 barriers and cache maintenance, safe attach order.
 - **0002**: audio messages with the 20-byte layout the firmware expects.
-- **0003**: `vchiq` refuses to unload (the firmware keeps its memory; a reboot removes it); `bcm2835_audio` unloads cleanly, also when its start failed half way or a signal interrupts the close.
+- **0003**: `vchiq` refuses to unload (the firmware keeps its memory; a reboot removes it); `bcm2835_audio` unloads cleanly, also when its start failed half way or a signal interrupts the close; the shim service and the vchiq instance are freed after an interrupted close or shutdown, and the service handle is published only once the open succeeded.
 - **0004**: bulk transfers through busdma below 1 GiB; aborted bulks release their pages.
 
 With them both modules build with `-Werror` for arm64 and armv7 and play sound on the Pi 4. There `bcm2835_audio` passed 20 of 20 unload and load cycles and 5 of 5 unloads during playback, and `vchiq` refused all 6 unload attempts. The bulk transfers of 0004 are not used by the audio driver; `tools/bulk-test` exercises them but has not run on a board yet. The second version of the 0003 audio detach is built, not yet loaded.

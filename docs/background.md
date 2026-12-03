@@ -79,8 +79,13 @@ Read in `vchiq_2835_arm.c`, `vchiq_core.c` and `compat/vchi_bsd.h` after 0004 **
 
 Read in the sources after 0001 to 0004 **[R]**; none of them affects playback on the Pi 4 so far.
 
-- `vchi_service_close` (`vchiq_shim.c`) frees its `SHIM_SERVICE_T` only on success: if a retried close finds the service already free and returns an error, the shim structure and its message queue leak. No callback runs any more, so it is memory only.
-- `vchiq_shutdown` returns retry on a signal and then keeps the instance; `bcm2835_audio` detach retries it, a single caller would leak it.
 - In the sound core, a failed `pcm_register` leaves the lock and condition variable from `pcm_init`, and a mixer created before it stays with its device node, because `pcm_unregister` is skipped.
-- `bcm2835_audio`: a callback that arrives before `sc->vchi_handle` is stored after `vchi_service_open` dequeues on an invalid handle; present since the original.
-- The description string of `dev.pcm.<unit>.freebuffer` says "callbacks total" (copied).
+
+## Faults fixed in 0003
+
+Built into the patch, read in the sources **[R]**; the host cannot build the kernel code, so the board build and a reload run are **[U]** (check: `make` on the board, `tools/cycle-test.sh -n 100 leak`, `tools/boot-check.sh`).
+
+- `vchi_service_close` (`vchiq_shim.c`): when a close that returned retry is repeated and the vchiq service is already gone, the call fails; the shim now looks the service up with `find_service_by_handle` and frees its `SHIM_SERVICE_T` and queue when it no longer exists. A service that still exists is left to its owner. A caller that gets retry and never calls again still keeps the structure.
+- `vchiq_shutdown` (`vchiq_kern_lib.c`): takes `state->mutex` without the signal wait, so it no longer returns retry with the instance kept; the callers that do not retry (`vchiq_release_instance`, one `vchi_disconnect`) no longer leak it. The retry loop in `bcm2835_audio` detach stays as a safeguard.
+- `bcm2835_audio`: `vchi_service_open` fills a local handle; the handle goes into `sc->vchi_handle` with a release store only after a successful open, the callback reads it once with an acquire load and returns when it is not set, and `delayed_init` takes every queued message after publishing. A callback before the store no longer dequeues on an invalid handle, and no message is lost. The shim writes its handle before the open finishes, so a callback was possible but a plain store was unordered.
+- `dev.pcm.<unit>.freebuffer`: the description read "callbacks total" (copied) and the initial value was passed as the integer argument; it now reads "free space in the playback buffer, bytes".
