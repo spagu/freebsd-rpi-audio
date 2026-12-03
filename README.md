@@ -19,15 +19,15 @@ The in-tree VCHIQ code was written for 32-bit arm and does not build on arm64. T
 
 - **0001**: shared-memory structures without pointers, 32-bit pagelists, arm64 barriers and cache maintenance, safe attach order.
 - **0002**: audio messages with the 20-byte layout the firmware expects.
-- **0003**: `vchiq` refuses to unload (the firmware keeps its memory; a reboot removes it); `bcm2835_audio` unloads cleanly.
-- **0004**: bulk transfers through busdma below 1 GiB.
+- **0003**: `vchiq` refuses to unload (the firmware keeps its memory; a reboot removes it); `bcm2835_audio` unloads cleanly, also when its start failed half way or a signal interrupts the close.
+- **0004**: bulk transfers through busdma below 1 GiB; aborted bulks release their pages.
 
-With them both modules build with `-Werror` for arm64 and armv7 and play sound on the Pi 4. There `bcm2835_audio` passed 20 of 20 unload and load cycles and 5 of 5 unloads during playback, and `vchiq` refused all 5 unload attempts. The bulk transfers of 0004 are not used by the audio driver and are not yet tested.
+With them both modules build with `-Werror` for arm64 and armv7 and play sound on the Pi 4. There `bcm2835_audio` passed 20 of 20 unload and load cycles and 5 of 5 unloads during playback, and `vchiq` refused all 6 unload attempts. The bulk transfers of 0004 are not used by the audio driver; `tools/bulk-test` exercises them but has not run on a board yet. The second version of the 0003 audio detach is built, not yet loaded.
 
 | Board | Sound outputs | With these modules |
 | --- | --- | --- |
 | Pi 4 Model B | 3.5 mm jack, HDMI | `pcm0`, a melody heard on the jack [M]; HDMI not tried |
-| Pi Zero 2 W | HDMI | not tried yet |
+| Pi Zero 2 W | HDMI | not tried yet; its device tree node matches the driver [M] |
 | Pi 5 Model B | HDMI | out of scope: the firmware describes no VCHIQ device there and the board has no jack |
 
 ## Build and use
@@ -35,10 +35,20 @@ With them both modules build with `-Werror` for arm64 and armv7 and play sound o
 On the board, with the FreeBSD source tree of the running release:
 
 ```sh
-cd driver && make SYSDIR=/usr/src/sys
-kldload ./vchiq/vchiq.ko ./bcm2835_audio/bcm2835_audio.ko
+make all SYSDIR=/usr/src/sys
+kldload ./driver/vchiq/vchiq.ko ./driver/bcm2835_audio/bcm2835_audio.ko
 sysctl dev.pcm.0.dest=1        # 0 auto, 1 headphone jack, 2 HDMI
 ```
+
+Install and start at boot (as root):
+
+```sh
+make install                   # modules to /boot/modules, vchiq(4) and bcm2835_audio(4) to /usr/local/share/man
+sysrc kld_list+="vchiq bcm2835_audio"
+sh tools/boot-check.sh         # after the next boot, before loading anything by hand: "7 of 7 passed"
+```
+
+`make deinstall` removes what `install` put there; `DESTDIR` is honoured. Start at boot is not yet tried on a board.
 
 Test playback (build the player first):
 
@@ -56,14 +66,25 @@ Load and unload tests (as root, with both modules loaded):
 sh tools/cycle-test.sh refuse                     # vchiq must refuse kldunload, -f and devctl detach
 sh tools/cycle-test.sh -n 20 -o jack cycles       # unload, load, tone; 20 times
 sh tools/cycle-test.sh -n 5 -o jack playing       # unload while a tone plays, then reload
+sh tools/cycle-test.sh -n 100 leak                # 100 reloads; malloc types, zones and wired pages must come back
 ```
 
-`make` copies the needed files out of `SYSDIR` into `driver/src` and applies `patches/*.patch` there; `SYSDIR` is not changed. Host tests: `make test`.
+Bulk transfers through `/dev/vchiq` (build the client as written at the head of `tools/bulk-test.c`):
+
+```sh
+sh tools/bulk-test.sh probe              # does the firmware answer on the "echo" test service
+sh tools/bulk-test.sh -p full -r 2 run   # sizes up to 8 MiB, unaligned offsets, data compared
+sh tools/bulk-test.sh -a 5 abort         # close with a bulk pending; pages must come back
+```
+
+`make` copies the needed files out of `SYSDIR` into `driver/src` and applies `patches/*.patch` there; `SYSDIR` is not changed. Host tests: `make test` (GNU or BSD make; `all`, `install`, `deinstall` and `clean` need BSD make on the board).
 
 ## Documents
 
 - [docs/background.md](docs/background.md): what the boards show and what the FreeBSD sources hold.
+- [docs/upstream.md](docs/upstream.md): the history of this code in FreeBSD, why arm64 GENERIC lacks it, and how the patches relate to FreeBSD main.
 - [docs/plan.md](docs/plan.md): steps, constraints, open questions.
+- [man/](man/): `vchiq(4)` and `bcm2835_audio(4)`.
 - [patches/](patches/): the changes the FreeBSD sources need, against 15.1.
 
 ## Licence

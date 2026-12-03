@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `make all install deinstall` at the top: modules to `/boot/modules` (with `kldxref`), manual pages to `/usr/local/share/man/man4`, `DESTDIR` honoured; checked into a staging directory on the Pi 4.
+- `man/vchiq.4`, `man/bcm2835_audio.4`: loading, hardware, sysctls, unload behaviour, limits; `mandoc -T lint -W warning` clean.
+- `tools/boot-check.sh`: after a boot, checks modules, `vchiq0`, `pcm`, `/dev/vchiq` and the attach order with counts and prints the `kld_list` line; host test 22 of 22.
+- `tools/memsnap.sh`: memory snapshots from `vmstat -s`, `-m` and `-z` and a before/after verdict, shared by the board tests; host test 11 of 11.
+- `tools/cycle-test.sh leak`: N reloads of `bcm2835_audio` after a warm-up; fails when a matched malloc type or zone grows or wired pages grow beyond `-t`; host test now 31 of 31.
+- `tools/bulk-test.c`, `tools/bulk-test-lib.c`, `tools/bulk-test.sh`: `/dev/vchiq` client for the firmware `echo` test service — bulk transmit and receive with unaligned starts and lengths up to 8 MiB, data compared, `abort` and `probe` modes, memory judged through `memsnap.sh`; host tests 51 of 51 (100 % of the lines of `bulk-test-lib.c`) and 18 of 18. Builds on the Pi 4; not yet run.
+- `docs/upstream.md`: history of the code in FreeBSD and how the patches relate to the 64-bit port on main.
 - `tools/melody.c`, `tools/melody-synth.c`: a tone or a short original tune on an OSS device (`melody [-d device] tone [hz] [seconds]`, `melody [-d device] tune`); S16_LE, 2 channels, 48000 Hz.
 - `tools/play-test.sh`: plays on the board and compares the `dev.pcm.<unit>` counters before and after; fails when the player fails or no completions arrive; `-o jack|hdmi|auto` sets `dest`; `-l` plays tone and tune for listening.
 - Host tests `tests/melody-test.c` (42 cases, 100 % of the lines of `melody-synth.c`) and `tests/play-test-test.sh` (17 cases), run by `make test`.
@@ -12,6 +19,8 @@ All notable changes to this project will be documented in this file.
 - Pi 4 with 0001–0004 after a reboot without sound modules: `vchiq` refused 6 of 6 steps, `bcm2835_audio` passed 20 of 20 reload cycles with a tone on the jack and 5 of 5 unloads during playback.
 
 ### Fixed
+- `patches/0004-vchiq-bulk.patch`: an aborted bulk releases its held pages and busdma memory (`abort_outstanding_bulks` cleared `remote_data` on the slave side); the tail fragment of a short receive goes to the page where the data end.
+- `patches/0003-vchiq-detach.patch`: `bcm2835_audio` detach is safe whatever step of attach or `delayed_init` failed, retries a close interrupted by a signal and otherwise returns `EBUSY` with nothing freed, calls `vchi_disconnect` only for an initialised instance, frees its sysctls before the softc, and waits for `delayed_init` to finish; a failed `config_intrhook_establish` no longer leaks the softc.
 - `patches/0003-vchiq-detach.patch`: `vchiq` refuses detach with `EBUSY`, so `kldunload vchiq` fails instead of freeing slot memory the firmware and kernel threads still use. `bcm2835_audio` detach no longer hangs on an idle worker, stops playback and closes the VCHI service before the channels go away, no longer releases a freed service handle, and does not add a second `pcm` child on reload.
 - `patches/0004-vchiq-bulk.patch`: bulk transfers give the VideoCore only busdma addresses below 1 GiB (bouncing pages above it), cache maintenance runs through `bus_dmamap_sync` on kernel mappings, error paths free busdma memory with busdma, transmit pages are released; `smp_mb` is a full barrier and `msecs_to_jiffies` counts milliseconds. Built for arm64 and armv7, not run on a board.
 - `patches/0001-vchiq-arm64.patch`: barriers in `remote_event_signal` (`wmb()` before `fired`, `dsb(sy)` before reading `armed`) and `rmb()` after the doorbell read; attach sets up the softc and mutex before the interrupt, ignores doorbells before the shared state is initialised, and fails cleanly when `vchiq_init()` fails. Pi 4: tone and melody heard on the jack, 0 underruns.

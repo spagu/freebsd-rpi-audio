@@ -6,24 +6,28 @@ Marks: **[M]** measured on a board, **[R]** read in a named source, **[U]** unve
 
 - `/dev/sndstat` reads "No devices installed" on both boards **[M]**.
 - The device tree node of the VCHIQ mailbox has no driver on either board **[M]**: `mailbox@7e00b840`, first compatible string `brcm,bcm2711-vchiq` on the Pi 4 and `brcm,bcm2836-vchiq` on the Zero 2 W.
-- On the Pi 4 the node `vcsm` (`raspberrypi,bcm2835-vcsm`) has no driver either **[M]**.
+- On the Pi 4 the node `vcsm` (`raspberrypi,bcm2835-vcsm`, status `okay`) has no driver either **[M]**; the Zero 2 W has no `vcsm` node **[M]**.
+- The Zero 2 W node lists `brcm,bcm2836-vchiq` and then `brcm,bcm2835-vchiq` **[M]** (`ofwdump -p /soc/mailbox@7e00b840`); the second string is in the stock driver's table, so the node matches without a table patch **[R]** (`vchiq_kmod.c`, `compat_data`).
+- Both nodes: `reg` 0x7e00b840 size 0x3c, no `cache-line-size` (the driver keeps its default) and no `status` **[M]**. Interrupt: Pi 4 GIC SPI 34, level high, and `vmstat -i` shows `gic0,s34: vchiq0`; Zero 2 W `<0 2>` on the ARM interrupt controller (`brcm,bcm2836-armctrl-ic`) **[M]**.
+- `dma-ranges` of `/soc` maps bus 0xc0000000 to CPU 0 for 1 GiB on the Pi 4 and for 0x3f000000 bytes on the Zero 2 W **[M]**: the VideoCore reaches only the first GiB, the limit 0004 uses.
+- The audio node `bcm2835_audio` under the mailbox is `disabled` on the Pi 4 and absent on the Zero 2 W **[M]**; the driver attaches through `identify` and does not need it **[R]** (`bcm2835_audio.c`).
 - `/boot/kernel` holds no VCHIQ and no Raspberry Pi audio module **[M]** (Pi 4).
 - The firmware property channel works: `/dev/vcio` exists and the firmware driver is attached on both boards **[M]**.
 
 ## What the FreeBSD sources hold
 
 - The VCHIQ transport is in `sys/contrib/vchiq/` and is listed for arm64 in `sys/conf/files.arm64` as `optional vchiq soc_brcm_bcm2837 fdt` **[R]**.
-- It attaches to `simplebus` (`vchiq_kmod.c`, `DRIVER_MODULE(vchiq, simplebus, ...)`) and matches `brcm,bcm2835-vchiq` and `brcm,bcm2711-vchiq` **[R]**. The string `brcm,bcm2836-vchiq` of the Zero 2 W is not in that table; whether the node carries `brcm,bcm2835-vchiq` as a second string is **[U]** (check: `ofwdump -p` on the node).
-- The audio driver is `sys/arm/broadcom/bcm2835/bcm2835_audio.c`, listed as `optional sound vchiq fdt`; it attaches to `vchiq` and depends on `sound` **[R]**.
+- It attaches to `simplebus` (`vchiq_kmod.c`, `DRIVER_MODULE(vchiq, simplebus, ...)`) and matches `broadcom,bcm2835-vchiq`, `brcm,bcm2835-vchiq` and `brcm,bcm2711-vchiq` **[R]**; 0001 adds `brcm,bcm2836-vchiq`. It has `MODULE_VERSION(vchiq, 1)` and no `MODULE_DEPEND` **[R]**.
+- The audio driver is `sys/arm/broadcom/bcm2835/bcm2835_audio.c`, listed as `optional sound vchiq fdt`; it attaches to `vchiq` through `identify`, adds one `pcm` child, and has `MODULE_DEPEND` on `sound` and `vchiq` **[R]**. Its sysctls under `dev.pcm.<unit>`: `dest` (0 auto, 1 jack, 2 HDMI), and read-only `callbacks`, `submitted`, `retrieved`, `underruns`, `freebuffer`, `starved` **[R]**.
 - The armv7 `GENERIC` has `device vchiq` and `device sound` (`sys/arm/conf/GENERIC`), and `files.bcm283x` builds the VCHIQ files and `bcm2835_audio.c` for it **[R]**. A 32-bit board such as the Pi 2 v1.1 (BCM2836) should therefore have sound on stock GENERIC without these modules; that it works is **[U]** (check: `cat /dev/sndstat` and a tone on the jack on such a board).
 - With both patches applied the sources also build for armv7 with `-Werror` **[M]** (cross-build on the Pi 4: `make MACHINE=arm MACHINE_ARCH=armv7 MACHINE_CPUARCH=arm CC="cc -target armv7-unknown-freebsd15.1"`); the size assertions hold on 32-bit. That the 32-bit code still runs after the patches is **[U]** (check: a kernel built with them on a 32-bit board, tone on the jack).
-- No arm64 kernel configuration under `sys/arm64/conf/` names `vchiq` **[R]**, and `sys/modules/` has no directory for it **[R]**. So the code is compiled only into a custom kernel.
+- No arm64 kernel configuration under `sys/arm64/conf/` names `vchiq` **[R]**, and `sys/modules/` has no directory for it **[R]**. So the code is compiled only into a custom kernel. Why, and how this relates to the 64-bit port on FreeBSD main: [upstream.md](upstream.md).
 
 ## What the modules show on the Pi 4
 
 With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 
-- `vchiq0: <BCM2835 VCHIQ> mem 0x7e00b840-0x7e00b87b irq 72 on simplebus0`, then `vchiq: local ver 8 (min 3), remote ver 8.` and `/dev/vchiq` **[M]**.
+- `vchiq0: <BCM2835 VCHIQ> mem 0x7e00b840-0x7e00b87b irq 72 on simplebus0` (72 is the kernel's interrupt number; that it maps to SPI 34 is **[U]**, check: `devinfo -rv | grep -A4 vchiq0`), then `vchiq: local ver 8 (min 3), remote ver 8.` and `/dev/vchiq` **[M]**.
 - `pcm0: <VCHIQ audio> on vchiq0`; `/dev/sndstat` lists `pcm0: <VCHIQ audio> (play) default` **[M]**.
 - With `dev.pcm.0.dest=1` a 440 Hz tone and then a melody were played; the melody was heard in headphones on the jack **[M]**. Counters after both runs: 2722 completions from the firmware, 1 underrun, no cookie mismatch **[M]**.
 - After the barrier and attach-order changes in 0001 (below), the Pi 4 was rebooted and the new modules loaded; a 5 s 440 Hz tone and then the melody were played on the jack and heard **[M]**. Counters: 529 completions after the tone, 2717 after both, 0 underruns, no cookie mismatch **[M]**. One run each; whether the barriers change the underrun count is **[U]** (check: repeat runs with and without them and compare `dev.pcm.0.underruns`).
@@ -37,11 +41,12 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 
 ## What is not known
 
-- Bulk transfers (pagelists) are not used by the audio driver; whether they work after 0004 is **[U]** (check: a `/dev/vchiq` client that queues bulk transmit and receive with buffers above 1 GiB and unaligned start and length, comparing the data and the wired page count in `vmstat -s`).
+- Bulk transfers (pagelists) are not used by the audio driver; whether they work after 0004 is **[U]** (check: `tools/bulk-test.sh probe`, then `-p full -r 2 run` and `abort`, on the Pi 4 with modules built from this tree).
+- Whether the stock firmware offers the `echo` test service that `bulk-test` talks to **[U]** (check: `tools/bulk-test.sh probe`; the protocol is read in the vendor's BSD-licensed `vchiq_test.c`/`.h` **[R]**). Without it no bulk round trip can be made without extra hardware.
 - HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
-- The Zero 2 W **[U]** (check: the same load; its node is `brcm,bcm2836-vchiq`, now in the table).
+- The Zero 2 W **[U]** (check: the same load; its node matches, see above).
 - 0004 on the board **[U]**: the Pi 4 runs a build with 0001–0004 and plays **[M]**, but the audio driver never takes the bulk path, so the 0004 code is loaded and not exercised.
-- Why the code is left out of GENERIC **[U]** (check: commit history of `files.arm64` and the mailing list).
+- Start at boot through `kld_list` and through `loader.conf` **[U]** (check: `sysrc kld_list+="vchiq bcm2835_audio"`, cold boot and restart, `tools/boot-check.sh` before any manual load).
 
 ## Faults fixed in 0001
 
@@ -53,22 +58,29 @@ Read in `vchiq_kmod.c` **[R]**; built with `-Werror` and played on the Pi 4 **[M
 ## Unloading (0003)
 
 - **`vchiq` cannot be unloaded, by design** **[R]** (`vchiq_kmod.c`, `vchiq_2835_arm.c`, `vchiq_core.c`, `vchiq_arm.c`): the firmware gets the slot address over the mailbox and there is no message to take it back; the slot, recycle, sync and keepalive threads loop forever and cannot be stopped. Detach returns `EBUSY`, so `kldunload vchiq` fails with "Device busy" and nothing is torn down **[R]** (`kern/subr_bus.c`, `kern/kern_linker.c`). Pi 4 **[M]**: `kldunload vchiq` three times, `kldunload -f vchiq` once and `devctl detach vchiq0` once each fail, the console shows `vchiq0: cannot detach: the firmware keeps using the shared memory`, and `vchiq` stays loaded and keeps working (6 of 6 steps, `tools/cycle-test.sh refuse`). Removing `vchiq` takes a reboot.
-- **`bcm2835_audio` unload** **[R]** (`bcm2835_audio.c` after 0003): the worker stops when idle and stops a running stream; the VCHI service is closed before `pcm_unregister`; a closed service handle is no longer released a second time; a reload reuses the existing `pcm` child instead of adding another. Before 0003 the first unload hung on the idle worker **[R]**. Pi 4 **[M]**, `tools/cycle-test.sh` after a reboot with no sound modules: 20 of 20 unload and load cycles with a 1 s tone on the jack after each (one `pcm` line in `/dev/sndstat` every time, callbacks growing); 5 of 5 unloads while a tone was playing, each followed by a reload and a tone that passed. During playback the unload went through every time and the player ended with an error (status 1) instead of blocking. No `vchi_service_close failed` and no other message from either driver besides attach and detach. A leak over the cycles is not measured **[U]** (check: wired pages in `vmstat -s` before and after 100 cycles with `vchiq` already loaded).
+- **`bcm2835_audio` unload** **[R]** (`bcm2835_audio.c` after 0003): the worker stops when idle and stops a running stream; the VCHI service is closed before `pcm_unregister`; a closed service handle is no longer released a second time; a reload reuses the existing `pcm` child instead of adding another. Before 0003 the first unload hung on the idle worker **[R]**. Pi 4 **[M]**, `tools/cycle-test.sh` after a reboot with no sound modules: 20 of 20 unload and load cycles with a 1 s tone on the jack after each (one `pcm` line in `/dev/sndstat` every time, callbacks growing); 5 of 5 unloads while a tone was playing, each followed by a reload and a tone that passed. During playback the unload went through every time and the player ended with an error (status 1) instead of blocking. No `vchi_service_close failed` and no other message from either driver besides attach and detach. A leak over the cycles is not measured **[U]** (check: `tools/cycle-test.sh -n 100 leak` with `vchiq` already loaded; the malloc type and zone names it matches are a guess until `vmstat -m`/`-z` is read on the board).
+- **`bcm2835_audio` detach in partial states** **[R]** (after the second version of 0003; built for arm64 and armv7 **[M]**, not loaded): detach works whatever step of attach or `delayed_init` failed. It drains the init hook and waits for `delayed_init` to finish, frees the driver's own sysctl context first, stops the worker, closes the service and disconnects only an instance that `vchi_initialise` set up, unregisters `pcm` only if it was registered. A close interrupted by a signal is retried every 10 ms for about 5 s; if it still fails, detach returns `EBUSY` and frees nothing. Behaviour on the board in these states **[U]** (check: a build that fails each step on purpose; a signal to `kldunload` during the close).
+- Detach sends no `VC_AUDIO_MSG_TYPE_CLOSE` to the firmware, as in the original **[R]**; the effect is **[U]** (check: reload after a forced unload, Pi 4).
 
 ## Bulk transfers (0004)
 
-Read in `vchiq_2835_arm.c` and `compat/vchi_bsd.h` after 0004 **[R]**; not run on a board.
+Read in `vchiq_2835_arm.c`, `vchiq_core.c` and `compat/vchi_bsd.h` after 0004 **[R]**; built for arm64 and armv7 **[M]**, not run on a board.
 
 - User pages go through one busdma tag with lowaddr `0x3fffffff`, one segment per page; pages above 1 GiB are bounced, and the pagelist holds only bus addresses returned by busdma.
 - Cache maintenance is `bus_dmamap_sync` on kernel mappings, not on the user address; a receive also syncs before the transfer so a bounce page copied back in full does not carry stale data to the user.
 - Error paths free busdma memory with `bus_dmamem_free`; transmit pages are unheld at completion; a zero-byte completion no longer leaks the pagelist.
 - A bulk is at most 16 MiB; the shared bounce pool can grow to 4096 pages (`MAX_BPAGES` in `arm64/arm64/busdma_bounce.c`).
 - `smp_mb` is `mb()` (`dmb sy`); `msecs_to_jiffies` converts milliseconds through `tvtohz`.
+- An aborted bulk is released: `abort_outstanding_bulks` clears `remote_data` only on the master side; on our side (slave) it holds the `BULKINFO_T`, which `vchiq_complete_bulk` frees once and then clears, so abort and normal completion cannot free it twice.
+- The tail fragment of a short receive goes to the page where the data end, `pages[(offset + actual) / PAGE_SIZE]`, not to the last page of the pagelist; for `actual == length` the index is the same as before. That the firmware writes the tail relative to `actual` is **[U]** (check: a short echo with data ending on an earlier page).
+- Held user pages are wired (`vm_page_unhold_pages` is `vm_page_unwire`, `vm_page.c`), so a leak shows in "pages wired down" **[R]**. Which pages lie above 1 GiB cannot be chosen from userland; a growing `total_bounced` of the busdma zone with lowaddr `0x3fffffff` (`hw.busdma.zone1` on the Pi 4 **[M]**) shows bouncing, but that zone is shared with other devices.
 
 ## Known faults in the patched code
 
 Read in the sources after 0001 to 0004 **[R]**; none of them affects playback on the Pi 4 so far.
 
-- `abort_outstanding_bulks` (`vchiq_core.c`) clears `remote_data` of an aborted bulk, so its pages stay held and its DMA memory leaks; whether this happens in practice is **[U]** (check: close a service with a pending bulk and watch the wired count).
-- The tail-fragment offset in `free_pagelist` is unchanged and unverified for short transfers.
-- `bcm2835_audio`: if `vchi_service_close` returns retry because the unloading process got a signal, the service stays open and its callback can run on freed memory; if `delayed_init` fails before `pcm_init`, detach dereferences a NULL softc; `vchi_disconnect` is called even when `vchi_initialise` failed.
+- `vchi_service_close` (`vchiq_shim.c`) frees its `SHIM_SERVICE_T` only on success: if a retried close finds the service already free and returns an error, the shim structure and its message queue leak. No callback runs any more, so it is memory only.
+- `vchiq_shutdown` returns retry on a signal and then keeps the instance; `bcm2835_audio` detach retries it, a single caller would leak it.
+- In the sound core, a failed `pcm_register` leaves the lock and condition variable from `pcm_init`, and a mixer created before it stays with its device node, because `pcm_unregister` is skipped.
+- `bcm2835_audio`: a callback that arrives before `sc->vchi_handle` is stored after `vchi_service_open` dequeues on an invalid handle; present since the original.
+- The description string of `dev.pcm.<unit>.freebuffer` says "callbacks total" (copied).
