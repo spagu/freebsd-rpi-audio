@@ -75,6 +75,7 @@ Bulk transfers through `/dev/vchiq` (build the client from the six `tools/bulk-t
 sh tools/bulk-test.sh probe              # does the firmware answer on the "echo" test service
 sh tools/bulk-test.sh -p full -r 2 run   # sizes up to 8 MiB, unaligned offsets, data compared
 sh tools/bulk-test.sh -a 5 abort         # close with a bulk pending; pages must come back
+sh tools/bulk-test.sh -c 0 run           # no warm-up (default 1: the first transfer after boot grows the busdma bounce pool)
 ```
 
 `make` copies the needed files out of `SYSDIR` into `driver/src` and applies `patches/*.patch` there; `SYSDIR` is not changed. Host tests: `make test` (GNU or BSD make; `all`, `install`, `deinstall` and `clean` need BSD make on the board).
