@@ -26,3 +26,5 @@ CWARNFLAGS.vchiq_2835_arm.c+=	-Wno-unused
 CWARNFLAGS.vchiq_arm.c+=	-Wno-unused ${NO_WDEFAULT_CONST_INIT_FIELD_UNSAFE}
 
 .include <bsd.kmod.mk>
+
+.include "../post.mk"

@@ -1,0 +1,129 @@
+.\" Manual page for the vchiq module built by this repository.
+.Dd December 3, 2026
+.Dt VCHIQ 4
+.Os
+.Sh NAME
+.Nm vchiq
+.Nd VCHIQ transport to the VideoCore firmware on Raspberry Pi boards
+.Sh SYNOPSIS
+To load the driver as a module at boot time, place the following line in
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+vchiq_load="YES"
+.Ed
+.Pp
+or load it once the local file systems are mounted, with
+.Xr rc.conf 5 :
+.Bd -literal -offset indent
+sysrc kld_list+="vchiq"
+.Ed
+.Pp
+The driver is not part of
+.Dv GENERIC
+and has no kernel configuration line on arm64.
+.Sh DESCRIPTION
+The
+.Nm
+driver is the transport between the kernel and the VideoCore firmware.
+It shares memory with the firmware, which is told its address over the
+mailbox, and exchanges messages through it.
+Drivers for services of the firmware, such as
+.Xr bcm2835_audio 4 ,
+attach to the
+.Nm
+device.
+.Pp
+The driver attaches to
+.Xr simplebus 4
+and is matched on the following compatible strings of the device tree:
+.Pp
+.Bl -tag -width ".Li broadcom,bcm2835-vchiq" -compact -offset indent
+.It Li broadcom,bcm2835-vchiq
+.It Li brcm,bcm2835-vchiq
+.It Li brcm,bcm2836-vchiq
+.It Li brcm,bcm2711-vchiq
+.El
+.Pp
+The node is a mailbox node of the SoC.
+The driver reads its memory resource and its interrupt, starts the
+transport, and creates the device node
+.Pa /dev/vchiq .
+The device node is owned by root, group wheel, mode 0600.
+.Pp
+The driver has no sysctl variables and no tunables.
+.Ss Unloading
+.Nm
+cannot be unloaded.
+The firmware keeps using the shared memory and has no message to give it
+back, and the kernel threads of the driver cannot be stopped.
+Detaching returns
+.Er EBUSY ,
+so
+.Xr kldunload 8 ,
+.Ic kldunload -f
+and
+.Ic devctl detach
+all fail, the console shows
+.Dq vchiq0: cannot detach: the firmware keeps using the shared memory ,
+and the driver stays loaded and keeps working.
+Removing it takes a reboot.
+.Sh LOADER TUNABLES
+None.
+.Sh FILES
+.Bl -tag -width ".Pa /boot/modules/vchiq.ko" -compact
+.It Pa /dev/vchiq
+character device of the transport
+.It Pa /boot/modules/vchiq.ko
+the module, as installed by
+.Ic make install
+.El
+.Sh EXAMPLES
+Load the transport and the audio driver once, then look at the result:
+.Bd -literal -offset indent
+kldload bcm2835_audio
+kldstat -n vchiq
+dmesg | grep vchiq
+.Ed
+.Pp
+The module
+.Pa bcm2835_audio
+depends on
+.Nm ,
+and
+.Xr kldload 8
+loads it first.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It vchiq0: cannot detach: the firmware keeps using the shared memory
+An unload or a detach was refused, as described above.
+.It vchiq: local ver 8 (min 3), remote ver 8.
+The version of the protocol of the driver and of the firmware, printed
+at attach.
+.El
+.Sh SEE ALSO
+.Xr bcm2835_audio 4 ,
+.Xr simplebus 4 ,
+.Xr loader.conf 5 ,
+.Xr rc.conf 5 ,
+.Xr kldload 8 ,
+.Xr kldstat 8 ,
+.Xr kldunload 8
+.Sh HISTORY
+The code is the VCHIQ transport in
+.Pa sys/contrib/vchiq
+of the
+.Fx
+source tree.
+This module builds it from that tree, with the patches of this repository
+applied, so that it loads on a kernel that does not contain it.
+.Sh BUGS
+The Raspberry Pi 5 is not supported.
+The module does not exist in the base system, so the loader and
+.Xr kldxref 8
+find it only after
+.Ic make install
+has put it in
+.Pa /boot/modules .
+Bulk transfers have been built but are not used by
+.Xr bcm2835_audio 4 ,
+and have not been run on a board.
