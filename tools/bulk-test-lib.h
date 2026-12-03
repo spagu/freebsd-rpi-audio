@@ -1,0 +1,109 @@
+/*
+ * Kernel-independent parts of bulk-test: command line, the table of
+ * sizes and offsets, test patterns, comparison, and the tally printed as
+ * "N of M".  Nothing here touches /dev/vchiq; tools/bulk-test.c does that,
+ * and tests/bulk-test-test.c tests this file on any host.
+ */
+
+#ifndef BULK_TEST_LIB_H
+#define BULK_TEST_LIB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define BULK_PAGE		4096
+#define BULK_GUARD		64	/* canary bytes checked around a buffer */
+#define BULK_MAX_CASES		256
+#define BULK_MAX_SIZE		(16u * 1024 * 1024)	/* limit of the driver */
+#define BULK_TIMEOUT_DEFAULT	10	/* seconds per transfer */
+#define BULK_ABORT_ROUNDS	5
+#define BULK_CANARY		0xc3
+#define BULK_POISON		0x5a
+
+enum BulkMode { BULK_MODE_RUN, BULK_MODE_ABORT, BULK_MODE_PROBE };
+enum BulkProfile { BULK_PROFILE_QUICK, BULK_PROFILE_FULL };
+
+struct BulkOptions {
+	enum BulkMode mode;
+	enum BulkProfile profile;
+	char fourcc[5];		/* service name, four characters */
+	char device[64];
+	unsigned repeat;	/* times the whole table is run */
+	unsigned rounds;	/* abort rounds */
+	unsigned timeoutSec;
+	size_t maxSize;		/* cases above this size are left out */
+	int txOnly;		/* no echo: transmit only */
+	int verbose;
+};
+
+/* One transfer: size in bytes, start offset inside its page. */
+struct BulkCase {
+	size_t size;
+	size_t offset;
+};
+
+/*
+ * The configuration message of the vendor "echo" test service
+ * (vchiq_test.h of the vendor userland): ten ints, magic first.
+ */
+struct BulkEchoConfig {
+	int magic;
+	int blocksize;
+	int iters;
+	int verify;
+	int echo;
+	int alignSize;
+	int clientAlign;
+	int serverAlign;
+	int clientMessageQuota;
+	int serverMessageQuota;
+};
+
+struct BulkTally {
+	unsigned passed;
+	unsigned total;
+};
+
+/* Fills o with the defaults. */
+void bulkDefaults(struct BulkOptions *o);
+
+/*
+ * Parses argv (argv[0] is skipped).  Returns 0, or -1 with a message in
+ * err.  Options: -m run|abort|probe, -p quick|full, -s fourcc, -d device,
+ * -r repeat, -a rounds, -t seconds, -M maxBytes, -x (transmit only), -v.
+ */
+int bulkParseArgs(int argc, char **argv, struct BulkOptions *o,
+    char *err, size_t errLen);
+
+/* The service fourcc as VCHIQ_MAKE_FOURCC builds it. */
+int bulkFourcc(const char *name);
+
+/* Fills out with the sizes x offsets of the profile; returns the count. */
+size_t bulkBuildCases(const struct BulkOptions *o, struct BulkCase *out,
+    size_t cap);
+
+/* Builds the configuration message for one transfer of blocksize bytes. */
+void bulkMakeConfig(struct BulkEchoConfig *c, size_t blocksize, int txOnly);
+
+/* Pattern byte i of the stream with the given seed; depends on i so a
+ * shifted or truncated copy differs. */
+uint8_t bulkPatternByte(uint32_t seed, size_t i);
+void bulkFill(uint8_t *buf, size_t len, uint32_t seed);
+
+/* Index of the first byte where got differs from the pattern, or len. */
+size_t bulkFirstDiff(const uint8_t *got, size_t len, uint32_t seed);
+
+/* Canary around a receive buffer: set, then find the first damaged byte
+ * (index in the checked range) or len. */
+void bulkSetCanary(uint8_t *buf, size_t len);
+size_t bulkCanaryDiff(const uint8_t *buf, size_t len);
+
+void bulkTallyAdd(struct BulkTally *t, int ok);
+/* "label: N of M passed"; returns the length like snprintf. */
+int bulkTallyLine(char *out, size_t n, const char *label,
+    const struct BulkTally *t);
+
+/* "size=S offset=O"; returns the length like snprintf. */
+int bulkCaseName(char *out, size_t n, const struct BulkCase *c);
+
+#endif

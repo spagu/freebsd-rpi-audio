@@ -46,3 +46,4 @@ freebsd-reports/
 
 # Player built on the board
 /tools/melody
+/tools/bulk-test
