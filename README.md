@@ -22,7 +22,7 @@ The in-tree VCHIQ code was written for 32-bit arm and does not build on arm64. T
 - **0003**: `vchiq` refuses to unload (the firmware keeps its memory; a reboot removes it); `bcm2835_audio` unloads cleanly.
 - **0004**: bulk transfers through busdma below 1 GiB.
 
-With them both modules build with `-Werror` for arm64 and armv7, and 0001 with 0002 play sound on the Pi 4; 0003 and 0004 are not yet run on a board.
+With them both modules build with `-Werror` for arm64 and armv7 and play sound on the Pi 4. There `bcm2835_audio` passed 20 of 20 unload and load cycles and 5 of 5 unloads during playback, and `vchiq` refused all 5 unload attempts. The bulk transfers of 0004 are not used by the audio driver and are not yet tested.
 
 | Board | Sound outputs | With these modules |
 | --- | --- | --- |
@@ -48,7 +48,15 @@ sh tools/play-test.sh -o jack   # tone, then compares the dev.pcm.0 counters
 sh tools/play-test.sh -l        # tone and tune, for listening
 ```
 
-Do not `kldunload vchiq`: it refuses with "Device busy" after 0003; `bcm2835_audio` can be unloaded.
+Do not expect `kldunload vchiq` to work: it refuses with "Device busy" after 0003; `bcm2835_audio` can be unloaded.
+
+Load and unload tests (as root, with both modules loaded):
+
+```sh
+sh tools/cycle-test.sh refuse                     # vchiq must refuse kldunload, -f and devctl detach
+sh tools/cycle-test.sh -n 20 -o jack cycles       # unload, load, tone; 20 times
+sh tools/cycle-test.sh -n 5 -o jack playing       # unload while a tone plays, then reload
+```
 
 `make` copies the needed files out of `SYSDIR` into `driver/src` and applies `patches/*.patch` there; `SYSDIR` is not changed. Host tests: `make test`.
 

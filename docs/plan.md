@@ -2,7 +2,7 @@
 
 Goal: a `pcm` device on a Raspberry Pi 4 Model B and a Pi Zero 2 W under FreeBSD 15.1, from modules loaded on stock GENERIC.
 
-State: both modules build with `-Werror` on the Pi 4 and play sound on its jack; reload cycles, HDMI and the Zero 2 W are not done. The facts are in [background.md](background.md).
+State: both modules build with `-Werror` on the Pi 4 and play sound on its jack; `bcm2835_audio` survives 20 of 20 reload cycles there and `vchiq` refuses to unload; HDMI and the Zero 2 W are not done. The facts are in [background.md](background.md).
 
 ## Constraints set by the project owner
 
@@ -28,8 +28,8 @@ The module names follow the driver names in the tree, so that a later import int
 | --- | --- |
 | 0. Reconnaissance | documents only: build flags and options the code expects, the device tree nodes on both boards in full, history of the code on arm64, every **[U]** in [background.md](background.md) settled or given a probe |
 | 1. `vchiq` builds as a module | `vchiq.ko` compiles with `-Werror` on the Zero 2 W and on the Pi 4 |
-| 2. `vchiq` loads on the Zero 2 W | attach message, `/dev/vchiq`, firmware version read, 20 of 20 load and unload cycles |
-| 3. Sound on the Zero 2 W | a `pcm` line in `/dev/sndstat`, a tone on HDMI, volume, 20 cycles with playback stopped and running |
+| 2. `vchiq` loads on the Zero 2 W | attach message, `/dev/vchiq`, firmware version read; `vchiq` refuses to unload (`tools/cycle-test.sh refuse`, 6 of 6) and `bcm2835_audio` passes 20 of 20 reload cycles (`tools/cycle-test.sh cycles`) |
+| 3. Sound on the Zero 2 W | a `pcm` line in `/dev/sndstat`, a tone on HDMI, volume, 20 cycles with playback stopped and 5 while it runs (`tools/cycle-test.sh cycles`, `playing`) |
 | 4. Pi 4 | the same on HDMI and on the jack, output selection |
 | 5. Start at boot | `kld_list`, order relative to `sound`, a cold boot and a restart |
 | 6. Release 0.1.0 | install target, manual page, test table, patches ready for FreeBSD |
@@ -42,7 +42,7 @@ The Zero 2 W goes first: it is the board the in-tree code is nearest to, and loa
 | --- | --- | --- |
 | The in-tree VCHIQ code compiles as a module outside the kernel build | otherwise the first step is a port, not a Makefile | 1 |
 | The VCHIQ node of the Zero 2 W matches the driver's table through a second compatible string | otherwise the driver needs a one-line patch before it probes | 0 |
-| Unloading `vchiq` is safe | the reload test depends on it; firmware services may hold memory | 2 |
+| Unloading `vchiq` is safe | the reload test depends on it; firmware services may hold memory | settled: it is not; 0003 refuses it, Pi 4 **[M]** |
 | The firmware's audio service answers the driver's protocol | otherwise the audio driver needs real work | 3 |
 | On the Pi 4 the code copes with memory above 1 GiB | the transport shares memory with the firmware | 4 |
 

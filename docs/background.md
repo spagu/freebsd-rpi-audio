@@ -40,7 +40,7 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 - Bulk transfers (pagelists) are not used by the audio driver; whether they work after 0004 is **[U]** (check: a `/dev/vchiq` client that queues bulk transmit and receive with buffers above 1 GiB and unaligned start and length, comparing the data and the wired page count in `vmstat -s`).
 - HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
 - The Zero 2 W **[U]** (check: the same load; its node is `brcm,bcm2836-vchiq`, now in the table).
-- 0003 and 0004 on the board **[U]**: built with `-Werror` for arm64 and armv7 **[M]**, not loaded yet.
+- 0004 on the board **[U]**: the Pi 4 runs a build with 0001–0004 and plays **[M]**, but the audio driver never takes the bulk path, so the 0004 code is loaded and not exercised.
 - Why the code is left out of GENERIC **[U]** (check: commit history of `files.arm64` and the mailing list).
 
 ## Faults fixed in 0001
@@ -52,8 +52,8 @@ Read in `vchiq_kmod.c` **[R]**; built with `-Werror` and played on the Pi 4 **[M
 
 ## Unloading (0003)
 
-- **`vchiq` cannot be unloaded, by design** **[R]** (`vchiq_kmod.c`, `vchiq_2835_arm.c`, `vchiq_core.c`, `vchiq_arm.c`): the firmware gets the slot address over the mailbox and there is no message to take it back; the slot, recycle, sync and keepalive threads loop forever and cannot be stopped. Detach returns `EBUSY`, so `kldunload vchiq` fails with "Device busy" and nothing is torn down **[R]** (`kern/subr_bus.c`, `kern/kern_linker.c`); on the board **[U]**. Removing `vchiq` takes a reboot.
-- **`bcm2835_audio` unload** **[R]** (`bcm2835_audio.c` after 0003): the worker stops when idle and stops a running stream; the VCHI service is closed before `pcm_unregister`; a closed service handle is no longer released a second time; a reload reuses the existing `pcm` child instead of adding another. Before 0003 the first unload hung on the idle worker **[R]**. Reliability over 20 cycles is **[U]** (check: 20 unload/load cycles with `tools/play-test.sh`).
+- **`vchiq` cannot be unloaded, by design** **[R]** (`vchiq_kmod.c`, `vchiq_2835_arm.c`, `vchiq_core.c`, `vchiq_arm.c`): the firmware gets the slot address over the mailbox and there is no message to take it back; the slot, recycle, sync and keepalive threads loop forever and cannot be stopped. Detach returns `EBUSY`, so `kldunload vchiq` fails with "Device busy" and nothing is torn down **[R]** (`kern/subr_bus.c`, `kern/kern_linker.c`). Pi 4 **[M]**: `kldunload vchiq` three times, `kldunload -f vchiq` once and `devctl detach vchiq0` once each fail, the console shows `vchiq0: cannot detach: the firmware keeps using the shared memory`, and `vchiq` stays loaded and keeps working (6 of 6 steps, `tools/cycle-test.sh refuse`). Removing `vchiq` takes a reboot.
+- **`bcm2835_audio` unload** **[R]** (`bcm2835_audio.c` after 0003): the worker stops when idle and stops a running stream; the VCHI service is closed before `pcm_unregister`; a closed service handle is no longer released a second time; a reload reuses the existing `pcm` child instead of adding another. Before 0003 the first unload hung on the idle worker **[R]**. Pi 4 **[M]**, `tools/cycle-test.sh` after a reboot with no sound modules: 20 of 20 unload and load cycles with a 1 s tone on the jack after each (one `pcm` line in `/dev/sndstat` every time, callbacks growing); 5 of 5 unloads while a tone was playing, each followed by a reload and a tone that passed. During playback the unload went through every time and the player ended with an error (status 1) instead of blocking. No `vchi_service_close failed` and no other message from either driver besides attach and detach. A leak over the cycles is not measured **[U]** (check: wired pages in `vmstat -s` before and after 100 cycles with `vchiq` already loaded).
 
 ## Bulk transfers (0004)
 
