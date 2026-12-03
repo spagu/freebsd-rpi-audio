@@ -14,6 +14,7 @@ test:
 	sh tests/melody-test.sh
 	sh tests/play-test-test.sh
 	sh tests/cycle-test-test.sh
+	sh tests/memsnap-test.sh
 	sh tests/boot-check-test.sh
 
 all install deinstall clean:
