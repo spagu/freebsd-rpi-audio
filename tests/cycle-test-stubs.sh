@@ -53,7 +53,7 @@ cat > "$work/sleep" <<'EOF'
 #!/bin/sh
 echo "$1" >> "$STUB_DIR/sleeps"
 EOF
-# vmstat -s, -m and -z in the formats of vmstat(8).  vmstat.fail.X fails
+# vmstat -s, -m (Memory in bytes, as on 15.1) and -z in the formats of vmstat(8).  vmstat.fail.X fails
 # call X, fail.after makes every call fail from that many loads on, nowired
 # drops the wired line, drop.m drops the vchiq row once a load happened.
 cat > "$work/vmstat" <<'EOF'
@@ -70,13 +70,13 @@ case $1 in
 	[ -f "$w/nowired" ] || echo "    $((10000 + gw)) pages wired down"
 	;;
 -m)
-	echo "         Type InUse MemUse Requests  Size(s)"
+	echo "         Type Use Memory Req Size(s)"
 	if [ ! -f "$w/drop.m" ] || [ "$n" -eq 0 ]; then
-		echo "        vchiq     10     2K       30  16,32"
+		echo "        vchiq     10   2048       30  16,32"
 	fi
-	echo "     pcm buf $((5 + $(v gm)))     1K       30  64"
-	echo "       devbuf    900   100K     5000  16,32,64"
-	echo "      vchiq_x      0     0K        0"
+	echo "     pcm buf $((5 + $(v gm)))   1024       30  64"
+	echo "       devbuf    900 102400     5000  16,32,64"
+	echo "      vchiq_x      0      0        0"
 	;;
 -z)
 	echo "ITEM                   SIZE  LIMIT     USED     FREE      REQ     FAIL SLEEP XDOMAIN"

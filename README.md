@@ -66,7 +66,7 @@ Load and unload tests (as root, with both modules loaded):
 sh tools/cycle-test.sh refuse                     # vchiq must refuse kldunload, -f and devctl detach
 sh tools/cycle-test.sh -n 20 -o jack cycles       # unload, load, tone; 20 times
 sh tools/cycle-test.sh -n 5 -o jack playing       # unload while a tone plays, then reload
-sh tools/cycle-test.sh -n 100 leak                # 100 reloads; malloc types, zones and wired pages must come back
+sh tools/cycle-test.sh -n 100 leak                # 5 warm-up reloads (-w), then 100; malloc types, zones and wired pages must come back
 ```
 
 Bulk transfers through `/dev/vchiq` (build the client from the six `tools/bulk-test*.c` files with the `cc` line at the head of `tools/bulk-test.c`):

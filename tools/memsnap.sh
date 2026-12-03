@@ -14,11 +14,15 @@
 # sound, pcm, busdma, bounce.  Returns 1 if a vmstat call fails or prints no
 # wired line.  VMSTAT replaces the command, e.g. by a stub.
 #
-# Formats [R] from vmstat(8) and usr.bin/vmstat/vmstat.c in the FreeBSD tree,
-# not yet [M] on a board:
+# Formats; -m is [M] on a Zero 2 W (FreeBSD 15.1 GENERIC arm64), -s and -z
+# are [R] from vmstat(8) and usr.bin/vmstat/vmstat.c in the FreeBSD tree:
 #   -s  "<count> pages wired down" (matched on "pages wired")
-#   -m  "<type> <InUse> <MemUse>K <Requests> <Size(s)>", the type may hold
-#       spaces; InUse is the first number followed by a number ending in K
+#   -m  "<type> <Use> <Memory> <Req> <Size(s)>" with Memory in bytes and no
+#       K, e.g. "VCHI 7 3968 499 64,256,512,1024" [M] on 15.1; the older
+#       format "<Memory>K" (kilobytes) is accepted too.  The type may hold
+#       spaces; Use is the first number followed by two more numbers
+#       (Memory with an optional K, Req).  The bytes column of a snapshot is
+#       Memory in bytes either way.
 #   -z  "<zone>: <size>, <limit>, <used>, <free>, <req>, <fail>, ..."
 #
 # memCompare prints a before/after/delta table and a verdict line.  It
@@ -41,13 +45,14 @@ memSnapshot() {
 	    END { exit !found }' >"$snapFile" || return 1
 	printf '%s\n' "$snapM" | awk -v pat="$snapPattern" '
 	    { for (i = 2; i < NF; i++)
-		if ($i ~ /^[0-9]+$/ && $(i + 1) ~ /^[0-9]+K$/) break
-	      if (i >= NF) next
+		if ($i ~ /^[0-9]+$/ && $(i + 1) ~ /^[0-9]+K?$/ && $(i + 2) ~ /^[0-9]+$/) break
+	      if (i + 2 > NF) next
 	      name = $1
 	      for (j = 2; j < i; j++) name = name "_" $j
 	      if (tolower(name) !~ pat) next
-	      kb = $(i + 1); sub(/K$/, "", kb)
-	      print "malloc", name, $i, kb * 1024 }' >>"$snapFile"
+	      mem = $(i + 1); unit = 1
+	      if (mem ~ /K$/) { sub(/K$/, "", mem); unit = 1024 }
+	      print "malloc", name, $i, mem * unit }' >>"$snapFile"
 	printf '%s\n' "$snapZ" | awk -F: -v pat="$snapPattern" '
 	    NF >= 2 { name = $1; gsub(/ /, "_", name)
 	      if (tolower(name) !~ pat) next

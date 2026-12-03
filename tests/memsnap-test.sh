@@ -1,6 +1,7 @@
 #!/bin/sh
 # Host tests for tools/memsnap.sh.  vmstat is a stub that prints fixtures in
-# the formats of vmstat(8) (not yet measured on a board).  Prints PASS/FAIL
+# the formats of vmstat(8); the cases for the Memory column are in
+# memsnap-test-formats.sh.  Prints PASS/FAIL
 # per case and "N of M passed"; exit status is non-zero if any case failed.
 #
 #   sh tests/memsnap-test.sh
@@ -164,11 +165,15 @@ case_compare_gone_and_new() {
 	[ $? -eq 1 ] && grep -q "malloc fresh +2 in use" "$work/out"
 }
 
+. "$here/memsnap-test-formats.sh"
+
 for c in case_source_is_silent case_snapshot_content case_snapshot_pattern \
     case_snapshot_vmstat_fails case_snapshot_no_wired_line \
     case_compare_equal case_compare_growth_per_cycle case_compare_two_growing \
     case_compare_wired_threshold case_compare_shrink_is_fine \
-    case_compare_gone_and_new; do
+    case_compare_gone_and_new case_snapshot_bytes_format \
+    case_snapshot_bytes_header_ignored case_snapshot_k_format_still_accepted \
+    case_snapshot_mixed_formats case_snapshot_row_without_requests_skipped; do
 	run_case "$c"
 done
 
