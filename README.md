@@ -69,7 +69,7 @@ sh tools/cycle-test.sh -n 5 -o jack playing       # unload while a tone plays, t
 sh tools/cycle-test.sh -n 100 leak                # 100 reloads; malloc types, zones and wired pages must come back
 ```
 
-Bulk transfers through `/dev/vchiq` (build the client as written at the head of `tools/bulk-test.c`):
+Bulk transfers through `/dev/vchiq` (build the client from the six `tools/bulk-test*.c` files with the `cc` line at the head of `tools/bulk-test.c`):
 
 ```sh
 sh tools/bulk-test.sh probe              # does the firmware answer on the "echo" test service

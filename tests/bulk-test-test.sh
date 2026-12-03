@@ -1,8 +1,9 @@
 #!/bin/sh
-# Builds tests/bulk-test-test.c with tools/bulk-test-lib.c under coverage,
-# runs it, and fails when line coverage of bulk-test-lib.c is below the
-# minimum.  Needs gcc (or another compiler with --coverage) and gcov.
-# tools/bulk-test.c holds the /dev/vchiq calls and is built on the board.
+# Builds tests/bulk-test-test.c with tools/bulk-test-lib.c and
+# tools/bulk-test-args.c under coverage, runs it, and fails when line
+# coverage of either file is below the minimum.  Needs gcc (or another compiler with --coverage) and gcov.
+# The /dev/vchiq calls (bulk-test.c, bulk-test-vchiq.c, bulk-test-run.c,
+# bulk-test-abort.c) are built on the board.
 #
 #   sh tests/bulk-test-test.sh
 
@@ -19,7 +20,7 @@ mkdir -p "$build" || exit 1
 
 "$cc" -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O0 --coverage \
 	-o "$build/bulk-test-test" "$here/bulk-test-test.c" \
-	"$root/tools/bulk-test-lib.c" || exit 1
+	"$root/tools/bulk-test-lib.c" "$root/tools/bulk-test-args.c" || exit 1
 
 (cd "$build" && ./bulk-test-test) || {
 	echo "bulk-test-test: unit tests failed" >&2
@@ -27,14 +28,16 @@ mkdir -p "$build" || exit 1
 }
 
 # gcov prints "Lines executed:NN.NN% of N" right after the File line.
-percent=$(cd "$build" && gcov -o bulk-test-test-bulk-test-lib.gcno "$root/tools/bulk-test-lib.c" 2>/dev/null |
-	awk '/^File .*bulk-test-lib\.c/ { getline; sub(/.*executed:/, ""); sub(/%.*/, ""); print; exit }')
-if [ -z "$percent" ]; then
-	echo "bulk-test-test: no coverage figure for bulk-test-lib.c" >&2
-	exit 1
-fi
-echo "coverage of tools/bulk-test-lib.c: $percent% lines (minimum $minimum%)"
-awk -v p="$percent" -v m="$minimum" 'BEGIN { exit (p + 0 >= m + 0) ? 0 : 1 }' || {
-	echo "bulk-test-test: coverage below minimum" >&2
-	exit 1
-}
+for unit in lib args; do
+	percent=$(cd "$build" && gcov -o "bulk-test-test-bulk-test-$unit.gcno" "$root/tools/bulk-test-$unit.c" 2>/dev/null |
+		awk -v f="bulk-test-$unit.c" '$0 ~ "^File .*" f { getline; sub(/.*executed:/, ""); sub(/%.*/, ""); print; exit }')
+	if [ -z "$percent" ]; then
+		echo "bulk-test-test: no coverage figure for bulk-test-$unit.c" >&2
+		exit 1
+	fi
+	echo "coverage of tools/bulk-test-$unit.c: $percent% lines (minimum $minimum%)"
+	awk -v p="$percent" -v m="$minimum" 'BEGIN { exit (p + 0 >= m + 0) ? 0 : 1 }' || {
+		echo "bulk-test-test: coverage below minimum" >&2
+		exit 1
+	}
+done
