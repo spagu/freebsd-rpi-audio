@@ -42,3 +42,4 @@ data/
 
 # Draft reports for the FreeBSD project, kept outside the repository
 freebsd-reports/
+/driver/src/

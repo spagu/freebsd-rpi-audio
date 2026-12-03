@@ -8,6 +8,7 @@ State: no code. The facts behind this plan are in [background.md](background.md)
 
 - **No kernel rebuild.** Loadable modules for stock GENERIC.
 - **The FreeBSD sources are built, not copied.** The modules are compiled from the kernel tree on the board (`SYSDIR`); this repository holds the module Makefiles, the test scripts and patches.
+- **Linux is left out.** Neither its code nor its sources are used, not even as a reference. Facts about the hardware come from the manufacturers' documents, the board's firmware (its sources and the tables it hands to the system), the FreeBSD tree and measurement on the board.
 - **Fixes are patches for FreeBSD.** A change the in-tree code needs is kept as a patch file against the 15.1 tree, with the reason and the test that shows it, ready to be sent upstream by the owner.
 - **One capability per step**, built on the board, run there, judged by what the board shows, with a count and a denominator.
 - **Unverified statements carry [U]** and the check that would settle them.
