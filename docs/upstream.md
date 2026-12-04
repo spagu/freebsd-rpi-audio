@@ -7,7 +7,8 @@ Marks as in [background.md](background.md). Sources: the FreeBSD git history (co
 - `sys/conf/files.arm64` lists the VCHIQ files as `optional vchiq soc_brcm_bcm2837 fdt` and `bcm2835_audio.c` as `optional sound vchiq fdt`, each with `-DUSE_VCHIQ_ARM -D__VCCOREVER__=0x04000000 -I$S/contrib/vchiq`; `vchiq_2835_arm.c` and `vchiq_arm.c` add `-Wno-unused`. `driver/vchiq.mk` uses these flags.
 - `vchiq` has no `conf/options` entry: the kernel line would be `device vchiq`. No file under `sys/arm64/conf/` names it, `std.broadcom` included; `sys/modules/` has no directory for it.
 - The armv7 side (`files.bcm283x`, `sys/arm/conf/GENERIC`) has `device vchiq`.
-- Stock detach of `vchiq` tears down the interrupt and memory under the running firmware, and stock `bcm2835_audio` detach releases a closed service a second time; 0003 handles both, and also frees the shim service after a retried close, makes `vchiq_shutdown` wait for its mutex but return retry, with the instance kept, while a service removal is interrupted by a signal, publishes the audio service handle after the open, and corrects the `freebuffer` sysctl description.
+- Stock detach of `vchiq` tears down the interrupt and memory under the running firmware, and stock `bcm2835_audio` detach releases a closed service a second time. 0003 handles both: `vchiq` refuses to detach (`EBUSY`, so `kldunload vchiq` fails), and `bcm2835_audio` detach undoes only what attach and `delayed_init` completed (hook, sysctl nodes in a softc context, worker thread, service close and disconnect with a bounded retry, `pcm_unregister`, softc). It also stops the audio worker for good (the state is tested inside the wait loop; a running stream is stopped first), makes `identify` add the `pcm` child once, frees the shim service after a retried close, makes `vchiq_shutdown` wait for its mutex but return retry, with the instance kept, while a service removal is interrupted by a signal, publishes the audio service handle after the open, and corrects the `freebuffer` sysctl description. **[R]** `patches/0003-vchiq-detach.patch`.
+- What the other three change, in one line each **[R]**: 0001 makes the vchiq code 64-bit clean (log formats, casts, fixed-width pagelist, semaphores of the remote events kept outside the shared structure, barriers around the doorbell, a doorbell guard until the state is initialised, an attach error path, the `brcm,bcm2836-vchiq` compatible string); 0002 gives the audio messages 32-bit fields and a constant write cookie; 0004 sends bulk data through one busdma tag (bounce below 1 GiB, one segment per page, held pages, page offset kept), frees a bulk that completes with 0 bytes, clamps the firmware's count, fixes `msecs_to_jiffies` and `smp_mb`, and adds the sysctl `hw.vchiq.bulk_debug` and the test-only tunable `hw.vchiq.bulk_lowaddr`.
 
 ## History
 
@@ -21,7 +22,7 @@ Marks as in [background.md](background.md). Sources: the FreeBSD git history (co
 | `b39662fc3886` (Jan 2026) | build with clang 21 (in stable/15 as `5080b342dd63`) |
 | `95c04b25323d` (Aug 2026, PR 297187) | `bcm2835_audio`: no second release of a closed service (stable/15 `de60db7469f0`, releng/15.2) |
 | `f0778a6f9ba7` (Aug 2026) | `bcm2835_audio`: removes a `chn_intr()` call that recursed on the channel lock (stable/15 `adf4c3336c31`, releng/15.2) |
-| `97e24b41d2d2` (Aug 2026, D58889) | vchiq: an integer overflow in `VCHIQ_IOC_QUEUE_MESSAGE` and user-address checks in `vchiq_copy_from_user()`; on main only |
+| `97e24b41d2d2` (Aug 2026, D58889) | vchiq: takes two changes of the Linux staging driver: the shim refactor, and the removal of `vchiq_copy_from_user()`, which fixes an integer overflow in `VCHIQ_IOC_QUEUE_MESSAGE` and unchecked user addresses; `vchi_msg_queue()` and `bcm2835_audio` follow the new interface (touches `vchiq_core.c`, `vchiq_shim.c`, `vchiq_arm.c`, `vchiq_2835_arm.c`). On main only, `MFC after: 2 weeks` **[R]** (not in stable/15 or releng/15.2 at the check below) |
 
 None of the three 2026 fixes is in `releng/15.1`, so the modules built here carry none of them. `/dev/vchiq` is mode 0600 (root only), which limits the ioctl issue to root.
 
@@ -35,4 +36,94 @@ None of the three 2026 fixes is in `releng/15.1`, so the modules built here carr
 
 ## What this means for the patches here
 
-The patches are against 15.1 and are needed there. FreeBSD main already has its own 64-bit port that overlaps 0001, 0002 and 0004, and the double release fixed in 0003 is fixed on main and in 15.2. Before anything is sent, each patch has to be compared with main: what of it main lacks (the `vchiq` unload refusal, the audio detach states, the busdma bounce below 1 GiB, the abort and tail fixes) is what could be offered **[U]** (check: apply `patches/` to `releng/15.2` and to main and read what is left).
+The patches are against 15.1 and are needed there. FreeBSD main has its own 64-bit port that overlaps 0001, 0002 and 0004 (it is on main only; stable/15 and releng/15.2 do not have it), and the double release fixed in 0003 is fixed on main and in 15.2 by commenting the call out. Sending patches upstream is not a goal of this project; the next section is the record of what the patches still do that main and 15.2 do not.
+
+## Patches against main and releng/15.2
+
+How it was checked **[R]**: `sys/contrib/vchiq` and `sys/arm/broadcom/bcm2835` extracted with `git archive` from `releng/15.1`, `releng/15.2` and `main` of the official FreeBSD source repository (tips `3eb35a58c77`, `1f744007650`, `354fe37781c` at the time), then `patch -p1 --dry-run` per patch, and again with the four patches applied in order (a rejected hunk is skipped, so the later patches see what a rebase would start from). `git apply --3way` was not used: the patch files carry no blob ids to merge from, so there is no base for it. Hunks that were compared by reading are marked **[R]** with the file of main; nothing here was built or run on main or 15.2 **[U]** (check: apply the series to `releng/15.2`, build `driver/` with `SYSDIR` there, load on a board).
+
+| Tree | 0001 | 0002 | 0003 | 0004 (in order after 0001-0003) |
+| --- | --- | --- | --- | --- |
+| `releng/15.1` | applies | applies | applies | applies |
+| `releng/15.2` | applies | applies | 1 of 15 hunks rejected, `bcm2835_audio.c` | applies |
+| `main` | 75 of 84 hunks rejected (all of `vchiq_core.c`, `vchiq_arm.c`, `vchiq_core.h`, `vchiq_kern_lib.c`, `vchiq_pagelist.h`, `vchiq_shim.c`; most because the change is already there) | 5 of 7 rejected, `bcm2835_audio.c` and `vc_vchi_audioserv_defs.h` | 5 of 15 rejected, `bcm2835_audio.c`; the other four files apply with offsets | 6 of 20 rejected, `vchiq_2835_arm.c`; `vchi_bsd.h` and `vchiq_core.c` apply with offsets |
+
+Counts on `main` are per patch on the unpatched tree (`--force`, so a hunk that is already there shows as rejected; plain `patch` skips such a file as "previously applied"); the 0004 column is after the earlier patches. 0004 against `main` therefore does not apply as it stands: its bulk path replaces the code that main changed.
+
+### Patch 0001: vchiq 64-bit
+
+On `releng/15.2`: applies, nothing of it is there (the port is not in 15.2). On `main`: most of it is there, in `aa6b871ea77` (D37878).
+
+| Change in 0001 | In main? |
+| --- | --- |
+| Log formats `%x` with `(unsigned int)` casts become `%p`, `%ju` (`vchiq_arm.c`, `vchiq_core.c`, `vchiq_kern_lib.c`, `vchiq_2835_arm.c` trace) | Yes, `aa6b871ea77`: `vchiq_arm.c` has no `(unsigned int)` cast left, `vchiq_core.c` has 6, all on sizes, indices and message ids |
+| `vchiq_dsb()` (`dsb(sy)` on arm64) | Yes in effect: main writes the `#if defined(__aarch64__)` at each site (`vchiq_core.c`, `vchiq_core.h`, `vchiq_kmod.c`, `vchiq_2835_arm.c`); no helper macro |
+| Semaphores of the remote events kept outside `REMOTE_EVENT_T` (`remote_event_*` take the semaphore) | Same aim, other design: main keeps the semaphore as an offset in the shared word (`uint32_t event`, `offsetof(VCHIQ_STATE_T, ...)`, `ACTUAL_EVENT_SEM_ADDR`) |
+| `_Static_assert(sizeof(REMOTE_EVENT_T) == 12)` | No |
+| `PAGELIST_T` with `uint32_t` and `uint16_t` fields | Yes, `vchiq_pagelist.h` |
+| `g_cache_line_size` 64 on arm64 | Yes |
+| `remote_event_signal`: `wmb()` before `fired`, full barrier before reading `armed` | Yes on arm64 (`wmb`, then `dsb(sy)`) |
+| `machine/fdt.h` not included on arm64 | Yes (`vchiq_kmod.c`) |
+| `vchi_held_msg_release` and `vchi_msg_hold` handle casts (`vchiq_shim.c`) | Yes (`(size_t)`) |
+| Pointer-sized `(uintptr_t)` in `vchiq_init_slots`, `DEBUG_VALUE`, the bulk payload | Yes (`(long)`, `(size_t)`, `uint32_t` payload) |
+| `VCHIQ_DMA_LOWADDR` 0x3fffffff in the slots and pagelist tags | No: main keeps `BUS_SPACE_MAXADDR_32BIT` in both |
+| Page pointers after the addresses aligned (`PAGELIST_PAGES`, one extra slot) | No: main puts `pages` at `addrs + num_pages` with `uint32_t addrs`, so with an odd page count the `vm_page_t` array is 4-byte aligned **[R]**; the effect on arm64 is **[U]** |
+| Doorbell handler ignores a doorbell until `local->initialised`, and reads with `rmb()` | No (`vchiq_kmod.c`, `bcm_vchiq_intr`) |
+| `brcm,bcm2836-vchiq` compatible string | No: main has `bcm2835`, `bcm2711` (with `LONG_BULK_SPACE`) only |
+| Attach: `vchiq_init()` result checked, interrupt set up after the softc, one error path that releases what was taken | No: main ignores the `vchiq_init()` result and leaves the interrupt and resources on early errors |
+| `bulk->remote_data` read from the message as `unsigned int` then `uintptr_t` | No: main reads `((int *)header->data)[0]`, which sign-extends on arm64 (matters only for a bus address with bit 31 set) **[R]** |
+| Bulk on the Pi 4 | Different method: main hard-codes the "long address space" for `brcm,bcm2711-vchiq` (page address in the pagelist, shift 4, runs of 0x100); 0001 and 0004 keep the 0xC0000000 bus window and bounce pages below 1 GiB. Whether main's method works on the Pi 4 was not measured here **[U]** |
+
+Remains of 0001 after a rebase onto main: the `kmod.c` items (doorbell guard, attach error path, `bcm2836` string), the pagelist alignment, the low-GiB tag limit (moot if 0004 stays), the static assert and the unsigned read of `remote_data`. The rest of the patch would be dropped. Rebase work: `vchiq_core.c` and `vchiq_arm.c` hunks drop out, `vchiq_2835_arm.c` and `vchiq_kmod.c` hunks must be rewritten against main's code.
+
+### Patch 0002: bcm2835_audio 64-bit
+
+On `releng/15.2`: applies, nothing of it is there. On `main`: partly.
+
+| Change in 0002 | In main? |
+| --- | --- |
+| `callback` and `cookie` of `VC_AUDIO_WRITE_T` and `VC_AUDIO_COMPLETE_T` become `uint32_t` | Yes, `aa6b871ea77` (`vc_vchi_audioserv_defs.h`) |
+| Pointer to the channel sent through the two fields | Different: main splits `ch` over `callback` and `cookie` and rebuilds the pointer from the firmware's reply (`bcm2835_audio.c`, under `__aarch64__`); 0002 sends a constant cookie, uses the one channel of the softc and rejects any other cookie, so no pointer from the firmware is used |
+| `%lld` of the sample counters becomes `%ju` | Yes |
+| `_Static_assert` on the three message sizes | No |
+
+Remains: the constant cookie (it removes the use of a pointer the firmware sends back) and the size asserts.
+
+### Patch 0003: detach
+
+On `releng/15.2`: one hunk rejected, in `bcm2835_audio_release()`, because `de60db7469f` (the 15.2 copy of `95c04b25323`) comments out the `vchi_service_release()` call there; the rest applies. On `main`: five hunks rejected in `bcm2835_audio.c` (the callback, the open, the 64-bit cookie code, the worker loop, the worker creation), because of `aa6b871ea77`, `95c04b25323`, `f0778a6f9ba` and `97e24b41d2d2`; the `vchiq_kmod.c`, `vchiq_kern_lib.c`, `vchiq_shim.c` and `vchiq_core.c` hunks apply with offsets.
+
+| Change in 0003 | In main or 15.2? |
+| --- | --- |
+| No second release of a closed service | Yes by other means: `95c04b25323` comments the release out, `releng/15.2` has it as `de60db7469f`. 0003 calls it only when the close failed |
+| `chn_intr()` recursion on the channel lock | Not a 0003 change; fixed by `f0778a6f9ba` (15.2: `adf4c3336c3`). One more `chn_intr()` call remains in the callback on main (`bcm2835_audio.c`) **[R]** |
+| `vchiq` detach refused (`EBUSY`), `vchiq_exit()` removed | No: main detach still calls `vchiq_exit()` and frees the resources under the firmware |
+| `bcm2835_audio` detach by state (hook, sysctl context, worker, close with retry, `pcm_unregister`, softc) | No: main detach still uses `pcm_getdevinfo()` and frees the lock before the service is closed |
+| Audio worker exits when idle at detach; stops a running stream | No |
+| `identify` adds the `pcm` child once | No |
+| Service handle published after the open, queue drained | No |
+| Shim service freed after a retried close (`vchiq_shim.c`) | No |
+| `vchiq_shutdown` mutex not interruptible, retry kept (`vchiq_kern_lib.c`, `vchiq_core.c`) | No |
+| `freebuffer` sysctl description | No |
+
+Remains: everything except the double release. Rebase work: `bcm2835_audio.c` hunks against main's 64-bit code and `97e24b41d2d2`; on 15.2 only the `bcm2835_audio_release()` hunk (the retry loop stays, the conditional release hunk collapses into the 15.2 comment).
+
+### Patch 0004: bulk
+
+On `releng/15.2`: applies after 0001 to 0003. On `main`: six of 20 hunks of `vchiq_2835_arm.c` rejected (the tag comment, the whole `create_pagelist`/`free_pagelist` bodies and the page free), `vchi_bsd.h` and the `vchiq_core.c` hunk apply with offsets.
+
+| Change in 0004 | In main? |
+| --- | --- |
+| `msecs_to_jiffies` divided by 1000000 (was milliseconds treated as microseconds) | No (`vchi_bsd.h`) |
+| `smp_mb` is `mb`, not `wmb` | No |
+| One bulk data tag for the driver (`g_data_dma_tag`), bounce below the low GiB, boundary of one page, `BUS_DMA_KEEP_PG_OFFSET`, busdma sync before and after, VideoCore bus address from the segment | No: main reads `VM_PAGE_TO_PHYS` directly, with its own cache maintenance on arm64 |
+| `vchiq_complete_bulk` frees a bulk that completed with 0 bytes, clears `remote_data` | No (`vchiq_2835_arm.c`: `&& bulk->actual`) |
+| `vchiq_core.c`: `remote_data` kept on the slave when a dummy bulk is made | No (`bulk->remote_data = NULL` unconditionally) |
+| `free_pagelist`: `actual` limited to the pagelist length; tail fragment taken from the page where the data ends | No |
+| Pages of a transmit released too (`vm_page_unhold_pages`); no leak on the error paths of `create_pagelist` | No: main releases only for `type != PAGELIST_WRITE`, with `vm_page_unwire` |
+| Empty or over-size bulk refused (`EINVAL`) | No |
+| `hw.vchiq.bulk_debug`, `hw.vchiq.bulk_lowaddr` | No; both are for this project's tests, not for upstream |
+
+Remains: all of it. 0004 is a replacement of main's bulk path, not an addition: a rebase means choosing between main's long-address-space method and the bounce tag, and rewriting both functions; `vchi_bsd.h` and the 0-byte, tail and unhold fixes are independent and small. The Pi 4 result for 0004 is still open (see [background.md](background.md)), so no part of it is described here as working there.
+
+Record of the check: 15.1 and 15.2 contain none of `aa6b871ea77`, `70e73c43a47`, `97e24b41d2d2`; 15.2 has the audio commits `95c04b25323` and `f0778a6f9ba` only as `de60db7469f` and `adf4c3336c3` **[R]**.
