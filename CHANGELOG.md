@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- `docs/plan.md`: sending the patches to FreeBSD is not part of finishing the project or of release 0.1.0; the patches stay current against the tree and documented in `docs/upstream.md`.
+
 ### Fixed
 - `tools/bulk-test.sh`: unmeasured warm-up before the first memory snapshot, option `-c warmups` (default 1, 0 switches it off; run mode: one quick run, abort mode: one abort round, probe: none). The first bulk transfer after boot makes busdma grow its bounce pool to 4096 pages, never freed, and wired pages rose by +4260 **[M]** (Zero 2 W), so the "memory returned" check failed on the first run after every boot although nothing leaked. The output now also shows `hw.busdma.zone*.total_bpages` of the 1 GiB zone before and after. Host test 28 of 28 (was 18). [M] Zero 2 W, first run after reboot: pool 4096 before and after, wired growth +117 and +143 instead of about +4260, so the check still fails the limit of 64 on the first run; the second run is +3 and passes. The rest is not the pool: with 2 warm-ups it stays +117, and idle wired pages move by about 100 in the first minutes after boot **[M]**. Whether it is boot noise or first-use settling of something else is **[U]** (check: first run after boot with `-w 256`, then the same after 10 minutes idle).
 - `patches/0004-vchiq-bulk.patch`: `free_pagelist` limits the firmware's `actual` to the length of the pagelist before it picks the page of the tail fragment (a larger count read past the page array). The error paths of a bulk were re-read for the Pi 4 hang: a bulk that fails to map is never queued, and nothing frees pages after the message is published, so no other change was needed; findings in `docs/background.md`.

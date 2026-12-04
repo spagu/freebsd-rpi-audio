@@ -9,7 +9,7 @@ State: both modules build with `-Werror` on the Pi 4 and play sound on its jack;
 - **No kernel rebuild.** Loadable modules for stock GENERIC.
 - **The FreeBSD sources are built, not copied.** The modules are compiled from the kernel tree on the board (`SYSDIR`); this repository holds the module Makefiles, the test scripts and patches.
 - **Linux is left out.** Neither its code nor its sources are used, not even as a reference. Facts about the hardware come from the manufacturers' documents, the board's firmware (its sources and the tables it hands to the system), the FreeBSD tree and measurement on the board.
-- **Fixes are patches for FreeBSD.** A change the in-tree code needs is kept as a patch file against the 15.1 tree, with the reason and the test that shows it, ready to be sent upstream by the owner.
+- **Fixes are patches for FreeBSD.** A change the in-tree code needs is kept as a patch file against the 15.1 tree, with the reason and the test that shows it, kept current against the tree and documented in [upstream.md](upstream.md). Sending them upstream is up to the owner and is not part of finishing the project.
 - **One capability per step**, built on the board, run there, judged by what the board shows, with a count and a denominator.
 - **Unverified statements carry [U]** and the check that would settle them.
 
@@ -32,7 +32,7 @@ The module names follow the driver names in the tree, so that a later import int
 | 3. Sound on the Zero 2 W | a `pcm` line in `/dev/sndstat`, a tone on HDMI, volume, 20 cycles with playback stopped and 5 while it runs (`tools/cycle-test.sh cycles`, `playing`) |
 | 4. Pi 4 | the same on HDMI and on the jack, output selection |
 | 5. Start at boot | `kld_list`, order relative to `sound`, a cold boot and a restart (`make all install`, man pages and `tools/boot-check.sh` are in place; the boots are not done) |
-| 6. Release 0.1.0 | install target, manual page, test table, patches ready for FreeBSD |
+| 6. Release 0.1.0 | install target, manual page, test table, patches current and documented (sending them is not a release condition) |
 
 The Zero 2 W goes first: it is the board the in-tree code is nearest to, and loads there need no consent.
 
