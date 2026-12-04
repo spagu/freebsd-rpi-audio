@@ -33,7 +33,9 @@
 # After the client ends, memSnapshot and memCompare (tools/memsnap.sh) judge
 # the memory: no malloc type or UMA zone whose name matches "vchi" or
 # "vcpagelist" may hold more in use than before, and wired pages may grow by
-# at most -w.  The busdma bounce counter of the 1 GiB zone is printed.  Whether the user pages of a transfer
+# at most -w.  The busdma bounce counter of the zone of the data tag is
+# printed: the 1 GiB zone, or with a lower hw.vchiq.bulk_lowaddr the zone with
+# that lowaddr (the sysctl is read).  Whether the user pages of a transfer
 # lie above 1 GiB cannot be chosen from userland: a bounce count that grows
 # shows that busdma copied pages through bounce pages, which it does for
 # memory the VideoCore cannot reach.
@@ -131,11 +133,24 @@ step() {
 	fi
 }
 
-# zoneCounter NAME: counter NAME of the busdma zone below 1 GiB, empty
-# without the zone or the counter.
+# dataLowaddr: the limit of the bulk data tag as 0x hex, the text busdma
+# prints in hw.busdma.zoneN.lowaddr: hw.vchiq.bulk_lowaddr when the sysctl
+# can be read, else the driver's default 0x3fffffff.
+dataLowaddr() {
+	value=$($sysctl -n hw.vchiq.bulk_lowaddr 2>/dev/null)
+	case $value in
+	'' | *[!0-9]*) echo 0x3fffffff ;;
+	*) printf '0x%x\n' "$value" ;;
+	esac
+}
+
+# zoneCounter NAME: counter NAME of the busdma zone whose lowaddr is
+# $dataLimit, empty without the zone or the counter.
 zoneCounter() {
 	zone=$($sysctl hw.busdma 2>/dev/null |
-	    awk '/\.lowaddr: 0x3fffffff$/ { sub(/\.lowaddr.*/, ""); print; exit }')
+	    awk -v limit="$dataLimit" \
+	    'index($0, ".lowaddr: " limit) && substr($0, length($0) - length(limit) + 1) == limit {
+		sub(/\.lowaddr.*/, ""); print; exit }')
 	[ -n "$zone" ] && $sysctl -n "$zone.$1" 2>/dev/null
 }
 
@@ -173,6 +188,12 @@ run) args="-m run -p $profile -r $repeat" rounds=$repeat ;;
 abort) args="-m abort -a $rounds" ;;
 probe) args="-m probe" ;;
 esac
+dataLimit=$(dataLowaddr)
+if [ "$dataLimit" = 0x3fffffff ]; then
+	zoneName="the 1 GiB zone"
+else
+	zoneName="the zone with lowaddr $dataLimit"
+fi
 warmUp
 beforeBounced=$(bounced)
 beforePool=$(zoneCounter total_bpages)
@@ -188,9 +209,9 @@ if [ "$mode" != probe ]; then
 	step "memory returned" memCompare "$work/before" "$work/after" \
 	    "$allowance" "$rounds" "$rounds"
 fi
-echo "bounce pages used in the 1 GiB zone: $((afterBounced - beforeBounced))"
+echo "bounce pages used in $zoneName: $((afterBounced - beforeBounced))"
 [ -n "$beforePool" ] && [ -n "$afterPool" ] &&
-    echo "bounce pool pages of the 1 GiB zone: $beforePool before, $afterPool after"
+    echo "bounce pool pages of $zoneName: $beforePool before, $afterPool after"
 
 echo "$mode: $passed of $total passed"
 [ $passed -eq $total ]

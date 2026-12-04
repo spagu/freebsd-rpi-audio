@@ -24,6 +24,7 @@ passed=0
 . "$here/bulk-test-script-stubs.sh"
 . "$here/bulk-test-script-cases.sh"
 . "$here/bulk-test-script-cases-warmup.sh"
+. "$here/bulk-test-script-cases-zone.sh"
 
 for c in case_run_passes case_prints_table_of_matched_types \
     case_bounce_delta case_no_bounce_zone case_options_reach_client \
@@ -35,7 +36,9 @@ for c in case_run_passes case_prints_table_of_matched_types \
     case_warmup_before_snapshot case_warmup_hides_pool_growth \
     case_warmup_disabled case_warmup_count case_warmup_abort \
     case_warmup_probe_none case_warmup_failure_not_counted \
-    case_pool_line case_pool_line_absent case_warmup_bad_count; do
+    case_pool_line case_pool_line_absent case_warmup_bad_count \
+    case_tunable_selects_zone case_tunable_pool_line case_tunable_zone_absent \
+    case_tunable_default_value case_tunable_unreadable; do
 	run_case "$c"
 done
 
