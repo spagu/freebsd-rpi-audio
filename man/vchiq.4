@@ -50,7 +50,7 @@ transport, and creates the device node
 .Pa /dev/vchiq .
 The device node is owned by root, group wheel, mode 0600.
 .Pp
-The driver has one sysctl variable, also a loader tunable:
+The driver has two sysctl variables, both also loader tunables:
 .Bl -tag -width indent
 .It Va hw.vchiq.bulk_debug
 Default 0.
@@ -62,6 +62,23 @@ The lines start with
 .Dq vchiq bulk:
 and go to the console and
 .Xr dmesg 8 .
+.It Va hw.vchiq.bulk_lowaddr
+Test only; read-only, read from the loader environment when the module is
+loaded.
+Default 0x3fffffff, the end of the first GiB, which is all the VideoCore
+sees.
+It is the highest physical address of the pages busdma may hand to the
+VideoCore as such for bulk data; a user page above it is copied through a
+bounce page below it.
+A lower value keeps the bounce pages lower, which tells the address of a
+bounce page from the offset of the data in a test.
+A value above the default or below 0x1000000 (16 MiB) is replaced by the
+default and the driver prints a line saying so; the sysctl shows the value in
+use.
+When it differs from the default the driver prints
+.Dq vchiq: bulk data lowaddr
+once at attach.
+It changes the bulk data only, not the pagelists or the slots.
 .El
 .Ss Unloading
 .Nm
@@ -81,6 +98,8 @@ and the driver stays loaded and keeps working.
 Removing it takes a reboot.
 .Sh LOADER TUNABLES
 .Va hw.vchiq.bulk_debug
+and
+.Va hw.vchiq.bulk_lowaddr
 (see above).
 .Sh FILES
 .Bl -tag -width ".Pa /boot/modules/vchiq.ko" -compact
