@@ -41,7 +41,7 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 
 ## What is not known
 
-- Bulk transfers (pagelists) are not used by the audio driver; after 0004 they work on the Zero 2 W **[M]** (section "Bulk transfers (0004)"). On the Pi 4 the build before the boundary fix hung the firmware at the first transfers of the quick profile **[M]**; the build with the fix hung at the first bulk after a passing probe **[M]** (section "The Pi 4 wedge of 6f4fdf8"). Why is not known **[U]** (check: the next Pi 4 step in that section).
+- Bulk transfers (pagelists) are not used by the audio driver; after 0004 they work on the Zero 2 W **[M]** (section "Bulk transfers (0004)"). On the Pi 4 the build before the boundary fix hung the firmware at the first transfers of the quick profile **[M]**; the build with the fix hung at the first bulk after a passing probe **[M]** (section "The Pi 4 wedge of 6f4fdf8"); with `hw.vchiq.bulk_debug` one bulk passed and the second, whose bounce page lay at `0x3b366000` just below the VideoCore's memory, hung **[M]** (section "The Pi 4 run with `hw.vchiq.bulk_debug`"). Whether the address or the unaligned offset is the cause is **[U]** (check: the next Pi 4 step in that section).
 - Whether the stock firmware offers the `echo` test service that `bulk-test` talks to **[U]** (check: `tools/bulk-test.sh probe`; the protocol is read in the vendor's BSD-licensed `vchiq_test.c`/`.h` **[R]**). Without it no bulk round trip can be made without extra hardware.
 - HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
 - The Zero 2 W **[U]** (check: the same load; its node matches, see above).
@@ -122,7 +122,26 @@ Review of what the VideoCore receives, Pi 4 against Zero 2 W **[R]** (patched tr
 
 Reference values, Zero 2 W (build with the debug code, sysctl on) **[M]**: `-M 1 -x` 4 of 4, `-M 1` 4 of 4, `bulk-test.sh -p quick run` 40 of 40 transfers (146 bulk headers in the run, no `ABOVE`, no `cannot load`, no `mbox0` line). Examples: a 1-byte transmit at offset 0: pagelist phys `0x1ac8c000` bus `0xdac8c000` (= phys + `0xC0000000`), length 1, type 0, offset 0, one page, message data `0xdac8c000` size 1; entry `raw 0xca6f7000: bus 0xca6f7000 phys 0xa6f7000 (user page ...), 1 pages, 1 bounced`; a receive has type 2 (`PAGELIST_READ_WITH_FRAGMENTS`) when its start or end is not on a cache line, and its pagelist phys is again below `0x40000000`. A 1 MiB bulk at offset 4093: 258 pages, first and last entry bounced (partial cache line), the 256 pages between not (`user page` equals `phys`); of 773 page entries printed in the quick run 210 were bounced. The pool of the 1 GiB zone is 4096 after the first bulk, as before.
 
-**Next Pi 4 step**, after a power cycle and with the owner's approval of the load: load `vchiq` and `bcm2835_audio` from a build of this commit; `sysctl hw.vchiq.bulk_debug=1`; watch the console (and `dmesg | tail` from a second login); run `bulk-test -m run -p quick -M 1 -x -t 5 -v` once. Read the `vchiq bulk:` lines before anything else: is `pagelist phys` below `0x40000000` ("in the low GiB"), is `bus` = `phys + 0xC0000000`, are `message data` and `bus` equal, is the entry `bus` below `0xC0000000 + 0x40000000`, is `user page` above `0x40000000` and `bounced` 1. Compare with the Zero values above. If all hold, the addresses are not the cause and the next measurement is the firmware's reaction (for example a `-M 1` with the echo case first, or the same one-byte transmit with the service not opened by the echo configuration). If one does not hold, that value is the fault.
+### The Pi 4 run with `hw.vchiq.bulk_debug` (build fea93dd)
+
+Measured on the Pi 4 (8 GB, booted through UEFI), on a fresh power cycle, modules loaded from the build directory, sysctl on, no console attached; the script wrote `dmesg` to disk every 2 s **[M]**:
+
+- `bulk-test.sh -t 5 probe`: 3 of 3, bounce pool of the 1 GiB zone 5 before and after.
+- `bulk-test -m run -p quick -M 1 -x -t 5 -v`: **1 of 2**, then `stopped: the firmware did not answer in 5 s`. The client ended in state `DE` (`sema cv`), as the procedure expects after a timeout.
+- Bulk 1, 1 byte, offset 0, passed: `pagelist phys 0xc3000 bus 0xc00c3000 (in the low GiB) ... type 0 offset 0 pages 1; message data 0xc00c3000 size 1`, entry `raw 0xc00e1000: bus 0xc00e1000 phys 0xe1000 (user page 0x10fe16000), 1 pages, 1 bounced`.
+- Bulk 2, 1 byte, offset 3, hung: `pagelist phys 0x7e01000 bus 0xc7e01000 (in the low GiB) ... type 0 offset 3 pages 1; message data 0xc7e01000 size 1`, entry `raw 0xfb366000: bus 0xfb366000 phys 0x3b366000 (user page 0x10fe18000), 1 pages, 1 bounced`. Within the next seconds `mbox0: timeout waiting for message on chan 8`, `response channel mismatch` and `bcm2835_cpufreq0: can't set clock rate` repeated (25 `mbox0` lines). ssh over Wi-Fi kept working; the VideoCore did not recover.
+- After the hang: zone 1 `total_bpages` 4096, `active_bpages` 1 (the page of bulk 2, still held).
+
+Every check of the previous procedure holds for both bulks: pagelist below `0x40000000`, `bus` = `phys + 0xC0000000`, message data equal to the pagelist bus address, entry below `0xC0000000 + 0x40000000`, user page above 1 GiB and bounced. So the translation is right, and what differs between the passing and the hanging bulk is the bounce page and the offset.
+
+Memory map of this board **[M]**: `/memory@0` starts with `0` to `0x3b400000` (the rest of the first GiB is the VideoCore's); `vm.phys_segs` ends the first GiB with `0x39f47000`–`0x3b350000` and `0x3b360000`–`0x3b400000`, a 64 KiB hole between them. The bounce page of bulk 2 (`0x3b366000`) lies in the last 640 KiB segment, just below the VideoCore's memory; the page of bulk 1 is near the bottom of RAM. On the Zero 2 W the reference bounce page was `0xa6f7000`, also far from the top.
+
+Two explanations remain, and one sample of each cannot tell them apart **[U]**:
+
+1. **Address.** The firmware of this board cannot use (or overwrites, or guards) the RAM directly below its own region, so a bulk whose page lies there never completes. Check: keep the bounce pages away from the top of the low GiB (for example a lower `lowaddr` of the data tag, `0x31dfffff`, the end of the large segment) and repeat `-M 1 -x`: offsets 3, 63 and 4093 pass if this is the cause.
+2. **Offset.** The firmware of the Pi 4 stops on a transmit whose start is not cache-line aligned (offset 3), which the Zero's firmware accepts. Check: the same run with the bounce pages kept low; if offset 3 still hangs while its page is low, the offset is the cause.
+
+**Next Pi 4 step**: power cycle by the owner, then the address check above with a test-only limit of the data tag (a loader tunable of 0004, off by default), with the owner's approval of the load.
 
 ## Known faults in the patched code
 
