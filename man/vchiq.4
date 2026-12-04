@@ -58,6 +58,16 @@ When set to 1, every bulk transfer prints, before its message is queued,
 the physical and bus address of its pagelist, its length, type and offset,
 the message payload, and each page entry with the address it decodes to and
 how many of its pages busdma replaced by a bounce page.
+When the bulk ends, before its pages are released, it prints a line
+.Dq vchiq bulk: done
+with the direction, the pagelist bus address, the length, the count the
+firmware returned, and where that count came from:
+.Dq BULK_RX_DONE
+for a receive,
+.Dq BULK_TX_DONE
+for a transmit, or
+.Dq aborted, no done message
+when the count is -1.
 The lines start with
 .Dq vchiq bulk:
 and go to the console and

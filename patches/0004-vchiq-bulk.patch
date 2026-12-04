@@ -34,19 +34,21 @@
  
  #include <vm/vm.h>
  #include <vm/pmap.h>
-@@ -53,10 +55,19 @@
+@@ -53,10 +55,21 @@
  
  MALLOC_DEFINE(M_VCPAGELIST, "vcpagelist", "VideoCore pagelist memory");
  
 +/*
 + * hw.vchiq.bulk_debug: when set, every bulk prints what the VideoCore is
-+ * about to receive (see bulk_debug_print()).  Off by default.
++ * about to receive (see bulk_debug_print()) and how it ended (see
++ * bulk_debug_done()).  Off by default.
 + */
 +static SYSCTL_NODE(_hw, OID_AUTO, vchiq, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
 +    "VCHIQ");
 +static int vchiq_bulk_debug;
 +SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_debug, CTLFLAG_RWTUN,
-+    &vchiq_bulk_debug, 0, "Print the pagelist of every bulk before it is sent");
++    &vchiq_bulk_debug, 0,
++    "Print every bulk before it is sent and when it ends");
 +
  #define TOTAL_SLOTS (VCHIQ_SLOT_ZERO_SLOTS + 2 * 32)
  
@@ -55,7 +57,7 @@
  
  #include "vchiq_arm.h"
  #include "vchiq_2835.h"
-@@ -71,6 +82,26 @@
+@@ -71,6 +84,26 @@
   */
  #define VCHIQ_DMA_LOWADDR	0x3fffffff
  
@@ -82,7 +84,7 @@
  /* The data cache line of the ARM cores; the device tree may override it. */
  #if defined(__aarch64__)
  int g_cache_line_size = 64;
-@@ -95,6 +126,12 @@
+@@ -95,6 +128,12 @@
  /* BSD DMA */
  bus_dma_tag_t bcm_slots_dma_tag;
  bus_dmamap_t bcm_slots_dma_map;
@@ -95,7 +97,7 @@
  
  static char *g_fragments_base;
  static char *g_free_fragments;
-@@ -102,10 +139,17 @@
+@@ -102,10 +141,17 @@
  
  static DEFINE_SEMAPHORE(g_free_fragments_mutex);
  
@@ -113,7 +115,7 @@
  	void		*buf;
  	size_t		size;
  } BULKINFO_T;
-@@ -117,6 +161,29 @@
+@@ -117,6 +163,29 @@
  static void
  free_pagelist(BULKINFO_T *bi, int actual);
  
@@ -143,7 +145,7 @@
  static void
  vchiq_dmamap_cb(void *arg, bus_dma_segment_t *segs, int nseg, int err)
  {
-@@ -211,6 +278,30 @@
+@@ -211,6 +280,30 @@
  	*(char **)&g_fragments_base[i*g_fragment_size] = NULL;
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
@@ -174,7 +176,7 @@
  	if (vchiq_init_state(state, vchiq_slot_zero, 0/*slave*/) !=
  		VCHIQ_SUCCESS) {
  		err = -EINVAL;
-@@ -228,6 +319,8 @@
+@@ -228,6 +321,8 @@
     return 0;
  
  failed_vchiq_init:
@@ -183,7 +185,7 @@
  failed_init_slots:
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  failed_load:
-@@ -242,6 +335,7 @@
+@@ -242,6 +337,7 @@
  vchiq_platform_exit(VCHIQ_STATE_T *state)
  {
  
@@ -191,7 +193,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +379,59 @@
+@@ -285,6 +381,83 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -248,10 +250,34 @@
 +		    num_pages - page, num_pages);
 +}
 +
++/*
++ * Print how a bulk ends, before its pages are released: the direction,
++ * the pagelist bus address the message carried, the length asked for and
++ * the count the firmware returned.  A count from the firmware came in a
++ * BULK_RX_DONE (our receive) or BULK_TX_DONE (our transmit) message;
++ * VCHIQ_BULK_ACTUAL_ABORTED means no done message arrived (the bulk was
++ * aborted or its queueing failed).
++ */
++static void
++bulk_debug_done(VCHIQ_BULK_T *bulk, BULKINFO_T *bi)
++{
++	const char *how;
++
++	if (bulk->actual == VCHIQ_BULK_ACTUAL_ABORTED)
++		how = "aborted, no done message";
++	else if (bulk->dir == VCHIQ_BULK_RECEIVE)
++		how = "BULK_RX_DONE";
++	else
++		how = "BULK_TX_DONE";
++	printf("vchiq bulk: done %s pagelist bus %#jx length %zu actual %d "
++	    "(%s)\n", bulk->dir == VCHIQ_BULK_RECEIVE ? "rx" : "tx",
++	    (uintmax_t)bi->pagelist_bus, bi->size, bulk->actual, how);
++}
++
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +448,15 @@
+@@ -301,11 +474,15 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -269,7 +295,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +468,15 @@
+@@ -317,8 +494,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -280,13 +306,15 @@
 +	 * that the slot cannot free it twice.
 +	 */
 +	if (bulk && bulk->remote_data) {
++		if (vchiq_bulk_debug != 0)
++			bulk_debug_done(bulk, (BULKINFO_T *)bulk->remote_data);
  		free_pagelist((BULKINFO_T *)bulk->remote_data, bulk->actual);
 +		bulk->remote_data = NULL;
 +	}
  }
  
  void
-@@ -388,53 +546,115 @@
+@@ -388,53 +574,115 @@
   * Local functions
   */
  
@@ -432,7 +460,7 @@
  	pagelist_size = sizeof(PAGELIST_T) +
  		(num_pages * sizeof(pagelist->addrs[0])) +
  		(num_pages + 1) * sizeof(pages[0]);	/* +1: alignment */
-@@ -449,21 +669,27 @@
+@@ -449,21 +697,27 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -468,7 +496,7 @@
  		err = -ENOMEM;
  		goto failed_load;
  	}
-@@ -471,50 +697,46 @@
+@@ -471,50 +725,46 @@
  	vchiq_log_trace(vchiq_arm_log_level,
  		"create_pagelist - %p (%zu bytes @%p)", pagelist, count, buf);
  
@@ -548,7 +576,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +746,8 @@
+@@ -524,8 +774,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -559,7 +587,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +758,36 @@
+@@ -536,25 +786,36 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -606,7 +634,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +812,24 @@
+@@ -579,6 +840,24 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -631,7 +659,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +853,12 @@
+@@ -602,7 +881,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -645,7 +673,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,12 +871,15 @@
+@@ -615,12 +899,15 @@
  		up(&g_free_fragments_sema);
  	}
  
