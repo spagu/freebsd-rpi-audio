@@ -25,16 +25,26 @@ EOF
 cat > "$work/sysctl" <<'EOF'
 #!/bin/sh
 phase=$(cat "$STUB_DIR/phase")
-if [ "$1" = "-n" ] && [ "${2##*.}" = total_bpages ]; then
+if [ "$1" = "-n" ] && [ "$2" = hw.vchiq.bulk_lowaddr ]; then
+	[ -f "$STUB_DIR/lowaddr" ] && cat "$STUB_DIR/lowaddr" && exit 0
+	exit 1
+elif [ "$1" = "-n" ] && [ "${2##*.}" = total_bpages ]; then
 	[ -f "$STUB_DIR/nobpages" ] && exit 1
-	echo "$(cat "$STUB_DIR/bpages.$phase")"
+	case $2 in
+	hw.busdma.zone2.*) echo "$(cat "$STUB_DIR/bpages2.$phase")" ;;
+	*) echo "$(cat "$STUB_DIR/bpages.$phase")" ;;
+	esac
 elif [ "$1" = "-n" ]; then
-	echo "$(cat "$STUB_DIR/bounced.$phase")"
+	case $2 in
+	hw.busdma.zone2.*) echo "$(cat "$STUB_DIR/bounced2.$phase")" ;;
+	*) echo "$(cat "$STUB_DIR/bounced.$phase")" ;;
+	esac
 elif [ -f "$STUB_DIR/nozone" ]; then
 	echo "hw.busdma.zone0.lowaddr: 0xffffffff"
 else
 	echo "hw.busdma.zone0.lowaddr: 0xffffffff"
 	echo "hw.busdma.zone1.lowaddr: 0x3fffffff"
+	[ -f "$STUB_DIR/zone2" ] && echo "hw.busdma.zone2.lowaddr: 0x31dfffff"
 fi
 EOF
 cat > "$work/sleep" <<'EOF'
@@ -57,6 +67,8 @@ setup() {
 		printf 'vchiq_zone:  64, 0, 2, 5, 100, 0, 0\n' > "$STUB_DIR/vmstat-z.$ph"
 		echo 10 > "$STUB_DIR/bounced.$ph"
 		echo 4096 > "$STUB_DIR/bpages.$ph"
+		echo 4096 > "$STUB_DIR/bpages2.$ph"
+		echo 100 > "$STUB_DIR/bounced2.$ph"
 	done
 }
 
