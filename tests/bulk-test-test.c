@@ -18,6 +18,7 @@ main(void)
 	testCases();
 	testConfig();
 	testPattern();
+	testDiffBytes();
 	testCanary();
 	testTally();
 	testWait();

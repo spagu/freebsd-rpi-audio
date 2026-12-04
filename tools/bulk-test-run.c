@@ -74,6 +74,12 @@ runCase(const struct BulkCase *c, uint32_t seed)
 	}
 	if (!ok)
 		printf("  %s %zu\n", what, at);
+	if (!ok && at < c->size && rx.data[at] != bulkPatternByte(seed, at)) {
+		char line[128];
+
+		bulkDiffBytes(line, sizeof(line), rx.data, c->size, at, seed);
+		printf("  %s\n", line);
+	}
 	free(tx.base);
 	free(rx.base);
 	return (ok);

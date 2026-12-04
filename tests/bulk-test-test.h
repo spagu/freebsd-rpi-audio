@@ -25,6 +25,7 @@ void testParse(void);
 void testCases(void);
 void testConfig(void);
 void testPattern(void);
+void testDiffBytes(void);
 void testCanary(void);
 void testTally(void);
 void testWait(void);

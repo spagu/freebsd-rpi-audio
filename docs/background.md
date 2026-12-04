@@ -153,7 +153,21 @@ Two explanations remain, and one sample of each cannot tell them apart **[U]**:
 1. **Address.** The firmware of this board cannot use (or overwrites, or guards) the RAM directly below its own region, so a bulk whose page lies there never completes. Check: keep the bounce pages away from the top of the low GiB (for example a lower `lowaddr` of the data tag, `0x31dfffff`, the end of the large segment) and repeat `-M 1 -x`: offsets 3, 63 and 4093 pass if this is the cause.
 2. **Offset.** The firmware of the Pi 4 stops on a transmit whose start is not cache-line aligned (offset 3), which the Zero's firmware accepts. Check: the same run with the bounce pages kept low; if offset 3 still hangs while its page is low, the offset is the cause.
 
-**Next Pi 4 step**: the test-only limit now exists, `hw.vchiq.bulk_lowaddr` (see "The data tag limit" in the section "Bulk transfers (0004)"). Power cycle by the owner, `kenv hw.vchiq.bulk_lowaddr=0x31dfffff` and `kenv hw.vchiq.bulk_debug=1` before `kldload` of `vchiq.ko`, then the address check above, with the owner's approval of the load.
+### The Pi 4 run with `hw.vchiq.bulk_lowaddr=0x31dfffff` (build 7b0ef84)
+
+Measured on the Pi 4 after a power cycle, `kenv hw.vchiq.bulk_lowaddr=0x31dfffff` and `kenv hw.vchiq.bulk_debug=1` before `kldload` of `vchiq.ko` from the build directory (`bcm2835_audio.ko` not loaded) **[M]**:
+
+- Attach: `vchiq: bulk data lowaddr 0x31dfffff (test tunable)`, sysctl `836763647`. The first bulk created a zone of its own, `hw.busdma.zone3.lowaddr` `0x31dfffff` with `total_bpages` 4096, next to zone 1 (`0x3fffffff`, 5 pages) and zone 2 (`0x3c000fff`, 190 pages, another device).
+- `bulk-test.sh -t 5 probe`: 3 of 3.
+- `bulk-test -m run -p quick -M 1 -x -t 5 -v`: **4 of 4**, no `mbox0` line. Bounce pages `0xe337000`, `0xa5f6000`, `0xca8a000`, `0xca0a000`, all far below `0x31dfffff`; offset 3 passed with its bounce page low. Explanation 1 of the previous section (a page next to the VideoCore's region) fits; offset 3 alone (explanation 2) does not. One transmit per offset, so this is a sample, not proof.
+- Echo (step 4 of the procedure, receive after transmit): `-M 1` **0 of 4**, `-M 4096` **0 of 24**, `-M 64` **3 of 12**. Every receive completed: no timeout, no `mbox0` line, no `ABOVE`, no `cannot load`. The data were wrong. The three that passed are 1-byte cases whose expected byte is `ff`, a value the failing cases also returned, so they count as chance, not as working receives.
+- What came back (client with the byte dump, see `bulkDiffBytes`): the aligned 64-byte receive at offset 0 (type 1, no fragments) returned the poison `5a` unchanged; receives with fragments (type 2) returned `ff ff ...`, `00 00 ...` or unrelated bytes such as `03 00 f9 00`.
+- `/dev/mem` after the `-M 64` run, the bounce pages of the 64-byte case at offset 0: the transmit page `0xe2b8000` holds the transmitted pattern; the receive page `0xe23f000` holds `5a` in its first 64 bytes. busdma `POSTREAD` invalidates the bounce page before it copies, so the copy read RAM, and RAM held the poison that `PREWRITE` had put there. The firmware did not write the receive bounce page before the done message. Whether it wrote somewhere else, wrote later, or sent nothing (done with `actual` 0) is **[U]**. Check: print `actual` of the done message under `bulk_debug`, then repeat `-M 64`.
+- All user pages of this run were above `0x31dfffff`, so every page entry was a bounce page. The default `0x3fffffff` would bounce them too (on this board they lie above 1 GiB). The receive fault therefore does not come from the lower limit itself; whether it also happens with the default limit is **[U]**, since vchiq cannot be unloaded and the check needs another power cycle.
+
+**Caution, measured:** reading `/dev/mem` past the end of a `vm.phys_segs` segment (a scan that read 1 MiB blocks over `0x7ef0000`–`0x7f10000`, a gap between segments) reset the Pi 4 at once, with no panic line in `/var/log/messages`. A scan of memory on this board must stay inside `vm.phys_segs`.
+
+No change was made to 0004 for the limit: the transmit side holds with low bounce pages, but no receive has worked on the Pi 4 yet, so the default stays `0x3fffffff` until a receive passes.
 
 ## Known faults in the patched code
 

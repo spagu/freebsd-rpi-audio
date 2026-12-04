@@ -99,6 +99,31 @@ bulkFirstDiff(const uint8_t *got, size_t len, uint32_t seed)
 	return (i);
 }
 
+int
+bulkDiffBytes(char *out, size_t n, const uint8_t *got, size_t len, size_t at,
+    uint32_t seed)
+{
+	size_t i, end;
+	int w, total;
+
+	end = at + BULK_DIFF_BYTES < len ? at + BULK_DIFF_BYTES : len;
+	total =snprintf(out, n, "got");
+	for (i = at; i < end; i++) {
+		w = snprintf(out + total, (size_t)total < n ? n - total : 0,
+		    " %02x", got[i]);
+		total += w;
+	}
+	w = snprintf(out + total, (size_t)total < n ? n - total : 0,
+	    ", expected");
+	total += w;
+	for (i = at; i < end; i++) {
+		w = snprintf(out + total, (size_t)total < n ? n - total : 0,
+		    " %02x", bulkPatternByte(seed, i));
+		total += w;
+	}
+	return (total);
+}
+
 void
 bulkSetCanary(uint8_t *buf, size_t len)
 {

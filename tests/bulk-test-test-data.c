@@ -48,6 +48,34 @@ testPattern(void)
 }
 
 void
+testDiffBytes(void)
+{
+	uint8_t a[16];
+	char line[128], want[128], small[8];
+	int n;
+
+	memset(a, BULK_POISON, sizeof(a));
+	n = bulkDiffBytes(line, sizeof(line), a, sizeof(a), 0, 5);
+	snprintf(want, sizeof(want),
+	    "got 5a 5a 5a 5a 5a 5a 5a 5a, expected"
+	    " %02x %02x %02x %02x %02x %02x %02x %02x",
+	    bulkPatternByte(5, 0), bulkPatternByte(5, 1),
+	    bulkPatternByte(5, 2), bulkPatternByte(5, 3),
+	    bulkPatternByte(5, 4), bulkPatternByte(5, 5),
+	    bulkPatternByte(5, 6), bulkPatternByte(5, 7));
+	CHECK("diff shows eight bytes of each", strcmp(line, want) == 0);
+	CHECK("diff length", n == (int)strlen(want));
+	bulkDiffBytes(line, sizeof(line), a, 2, 1, 5);
+	snprintf(want, sizeof(want), "got 5a, expected %02x",
+	    bulkPatternByte(5, 1));
+	CHECK("diff stops at the end of the buffer", strcmp(line, want) == 0);
+	n = bulkDiffBytes(small, sizeof(small), a, sizeof(a), 0, 5);
+	/* "got" + 8 x " xx" + ", expected" + 8 x " xx" = 3 + 24 + 10 + 24 */
+	CHECK("diff truncates and reports the full length",
+	    strcmp(small, "got 5a ") == 0 && n == 61);
+}
+
+void
 testCanary(void)
 {
 	uint8_t g[64];

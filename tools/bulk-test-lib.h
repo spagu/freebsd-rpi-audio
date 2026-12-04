@@ -94,6 +94,13 @@ void bulkFill(uint8_t *buf, size_t len, uint32_t seed);
 /* Index of the first byte where got differs from the pattern, or len. */
 size_t bulkFirstDiff(const uint8_t *got, size_t len, uint32_t seed);
 
+/* "got xx .., expected xx ..": at most BULK_DIFF_BYTES bytes of got from
+ * index at, then the pattern at the same indexes; returns the length like
+ * snprintf.  Shows whether a failed echo left the poison, zeros or data. */
+#define BULK_DIFF_BYTES		8
+int bulkDiffBytes(char *out, size_t n, const uint8_t *got, size_t len,
+    size_t at, uint32_t seed);
+
 /* Canary around a receive buffer: set, then find the first damaged byte
  * (index in the checked range) or len. */
 void bulkSetCanary(uint8_t *buf, size_t len);
