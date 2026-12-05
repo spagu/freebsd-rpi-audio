@@ -38,7 +38,7 @@ testParse(void)
 	    strcmp(o.device, "/dev/vchiq") == 0 && o.repeat == 1 &&
 	    o.rounds == BULK_ABORT_ROUNDS &&
 	    o.timeoutSec == BULK_TIMEOUT_DEFAULT &&
-	    o.maxSize == BULK_MAX_SIZE && !o.txOnly && !o.verbose);
+	    o.maxSize == BULK_MAX_SIZE && !o.txOnly && !o.verbose && !o.verify);
 	CHECK("mode abort", parse(&o, err, "-m", "abort", NULL) == 0 &&
 	    o.mode == BULK_MODE_ABORT);
 	CHECK("mode probe", parse(&o, err, "-m", "probe", NULL) == 0 &&
@@ -73,6 +73,8 @@ testParse(void)
 	CHECK("number sign", parse(&o, err, "-r", "-3", NULL) == -1);
 	CHECK("flags", parse(&o, err, "-x", "-v", NULL) == 0 && o.txOnly &&
 	    o.verbose);
+	CHECK("verify flag", parse(&o, err, "-V", NULL, NULL) == 0 &&
+	    o.verify && !o.txOnly);
 	CHECK("missing value", parse(&o, err, "-r", NULL, NULL) == -1 &&
 	    strcmp(err, "missing value for: -r") == 0);
 	CHECK("unknown option", parse(&o, err, "-z", NULL, NULL) == -1);

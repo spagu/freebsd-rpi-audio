@@ -34,6 +34,7 @@ struct BulkOptions {
 	unsigned timeoutSec;
 	size_t maxSize;		/* cases above this size are left out */
 	int txOnly;		/* no echo: transmit only */
+	int verify;		/* ask the service to check what it gets */
 	int verbose;
 };
 
@@ -71,7 +72,8 @@ void bulkDefaults(struct BulkOptions *o);
 /*
  * Parses argv (argv[0] is skipped).  Returns 0, or -1 with a message in
  * err.  Options: -m run|abort|probe, -p quick|full, -s fourcc, -d device,
- * -r repeat, -a rounds, -t seconds, -M maxBytes, -x (transmit only), -v.
+ * -r repeat, -a rounds, -t seconds, -M maxBytes, -x (transmit only),
+ * -V (verify field set), -v.
  */
 int bulkParseArgs(int argc, char **argv, struct BulkOptions *o,
     char *err, size_t errLen);
@@ -83,8 +85,15 @@ int bulkFourcc(const char *name);
 size_t bulkBuildCases(const struct BulkOptions *o, struct BulkCase *out,
     size_t cap);
 
-/* Builds the configuration message for one transfer of blocksize bytes. */
-void bulkMakeConfig(struct BulkEchoConfig *c, size_t blocksize, int txOnly);
+/* Builds the configuration message for one transfer of blocksize bytes;
+ * verify goes into the field of that name unchanged. */
+void bulkMakeConfig(struct BulkEchoConfig *c, size_t blocksize, int txOnly,
+    int verify);
+
+/* "message N bytes: xx xx ..": a message the service sent, at most
+ * BULK_MSG_BYTES bytes of it; returns the length like snprintf. */
+#define BULK_MSG_BYTES		16
+int bulkMessageLine(char *out, size_t n, const uint8_t *data, size_t size);
 
 /* Pattern byte i of the stream with the given seed; depends on i so a
  * shifted or truncated copy differs. */

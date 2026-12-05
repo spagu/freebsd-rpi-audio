@@ -60,13 +60,14 @@ bulkBuildCases(const struct BulkOptions *o, struct BulkCase *out, size_t cap)
 }
 
 void
-bulkMakeConfig(struct BulkEchoConfig *c, size_t blocksize, int txOnly)
+bulkMakeConfig(struct BulkEchoConfig *c, size_t blocksize, int txOnly,
+    int verify)
 {
 	memset(c, 0, sizeof(*c));
 	c->magic = BULK_MSG_CONFIG;
 	c->blocksize = (int)blocksize;
 	c->iters = 1;
-	c->verify = 0;		/* the client compares the echo itself */
+	c->verify = verify;	/* the client compares the echo in any case */
 	c->echo = txOnly ? 0 : 1;
 	c->alignSize = 1;
 }
@@ -107,7 +108,7 @@ bulkDiffBytes(char *out, size_t n, const uint8_t *got, size_t len, size_t at,
 	int w, total;
 
 	end = at + BULK_DIFF_BYTES < len ? at + BULK_DIFF_BYTES : len;
-	total =snprintf(out, n, "got");
+	total = snprintf(out, n, "got");
 	for (i = at; i < end; i++) {
 		w = snprintf(out + total, (size_t)total < n ? n - total : 0,
 		    " %02x", got[i]);
@@ -121,6 +122,20 @@ bulkDiffBytes(char *out, size_t n, const uint8_t *got, size_t len, size_t at,
 		    " %02x", bulkPatternByte(seed, i));
 		total += w;
 	}
+	return (total);
+}
+
+int
+bulkMessageLine(char *out, size_t n, const uint8_t *data, size_t size)
+{
+	size_t i, end;
+	int total;
+
+	end = size < BULK_MSG_BYTES ? size : BULK_MSG_BYTES;
+	total = snprintf(out, n, "message %zu bytes:", size);
+	for (i = 0; i < end; i++)
+		total += snprintf(out + total,
+		    (size_t)total < n ? n - total : 0, " %02x", data[i]);
 	return (total);
 }
 

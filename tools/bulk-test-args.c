@@ -111,6 +111,8 @@ bulkParseArgs(int argc, char **argv, struct BulkOptions *o, char *err,
 			o->txOnly = 1;
 		} else if (a[1] == 'v') {
 			o->verbose = 1;
+		} else if (a[1] == 'V') {
+			o->verify = 1;
 		} else if (strchr("mpsdratM", a[1]) != NULL) {
 			if (i + 1 >= argc)
 				return (fail(err, errLen, "missing value for",

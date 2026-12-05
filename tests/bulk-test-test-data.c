@@ -12,13 +12,15 @@ testConfig(void)
 {
 	struct BulkEchoConfig c;
 
-	bulkMakeConfig(&c, 4097, 0);
+	bulkMakeConfig(&c, 4097, 0, 0);
 	CHECK("config echo", c.magic == 4 && c.blocksize == 4097 &&
 	    c.iters == 1 && c.verify == 0 && c.echo == 1 && c.alignSize == 1 &&
 	    c.clientAlign == 0 && c.serverAlign == 0 &&
 	    c.clientMessageQuota == 0 && c.serverMessageQuota == 0);
-	bulkMakeConfig(&c, 10, 1);
+	bulkMakeConfig(&c, 10, 1, 0);
 	CHECK("config transmit only", c.echo == 0 && c.blocksize == 10);
+	bulkMakeConfig(&c, 10, 0, 1);
+	CHECK("config verify", c.verify == 1 && c.echo == 1);
 	CHECK("config is ten ints", sizeof(c) == 10 * sizeof(int));
 	CHECK("fourcc", bulkFourcc("echo") == 0x6563686f);
 }
@@ -73,6 +75,30 @@ testDiffBytes(void)
 	/* "got" + 8 x " xx" + ", expected" + 8 x " xx" = 3 + 24 + 10 + 24 */
 	CHECK("diff truncates and reports the full length",
 	    strcmp(small, "got 5a ") == 0 && n == 61);
+}
+
+void
+testMessageLine(void)
+{
+	uint8_t m[20];
+	char line[128], small[12];
+	int n;
+	size_t i;
+
+	for (i = 0; i < sizeof(m); i++)
+		m[i] = (uint8_t)i;
+	bulkMessageLine(line, sizeof(line), m, 3);
+	CHECK("message line short", strcmp(line,
+	    "message 3 bytes: 00 01 02") == 0);
+	n = bulkMessageLine(line, sizeof(line), m, sizeof(m));
+	CHECK("message line stops at sixteen bytes", strcmp(line,
+	    "message 20 bytes: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f")
+	    == 0 && n == (int)strlen(line));
+	n = bulkMessageLine(small, sizeof(small), m, 2);
+	CHECK("message line truncates and reports the full length",
+	    strcmp(small, "message 2 b") == 0 && n == 22);
+	bulkMessageLine(line, sizeof(line), m, 0);
+	CHECK("empty message", strcmp(line, "message 0 bytes:") == 0);
 }
 
 void

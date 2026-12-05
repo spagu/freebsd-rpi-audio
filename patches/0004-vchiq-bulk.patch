@@ -214,7 +214,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +395,239 @@
+@@ -285,6 +395,270 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -307,6 +307,7 @@
 +#define	BULK_DEBUG_MIN_MATCH	8	/* shorter heads are not searched */
 +#define	BULK_DEBUG_HITS		16	/* most matches printed */
 +#define	BULK_DEBUG_WAIT_US	200000	/* second look at the receive page */
++#define	BULK_DEBUG_FRAG_POISON	0xa5	/* fragment buffer before a receive */
 +
 +/* The head of the last transmit and the page the firmware read it from. */
 +static uint8_t bulk_debug_tx_head[BULK_DEBUG_BYTES];
@@ -360,6 +361,27 @@
 +	    bounced ? "bounce page, from RAM" : "user page, cached");
 +	for (i = 0; i < n; i++)
 +		printf(" %02x", ((uint8_t *)va)[i]);
++	printf("\n");
++}
++
++/*
++ * Print one half of a receive's fragment buffer (head or tail line): how
++ * many bytes are no longer BULK_DEBUG_FRAG_POISON, and the first ones.
++ * The buffer is coherent memory, so this is what the firmware left.
++ */
++static void
++bulk_debug_frag_line(const char *which, const uint8_t *p)
++{
++	unsigned int changed, i;
++
++	changed = 0;
++	for (i = 0; i < (unsigned int)g_cache_line_size; i++)
++		if (p[i] != BULK_DEBUG_FRAG_POISON)
++			changed++;
++	printf("vchiq bulk: rx fragments %s %u of %d bytes changed:", which,
++	    changed, g_cache_line_size);
++	for (i = 0; i < BULK_DEBUG_BYTES; i++)
++		printf(" %02x", p[i]);
 +	printf("\n");
 +}
 +
@@ -428,13 +450,15 @@
 + * bulk_debug 2: what a finished receive left in memory before busdma
 + * syncs it.  The pagelist as the firmware may have changed it, the head
 + * of the first data page right away and BULK_DEBUG_WAIT_US later (a late
-+ * write), then the scan for the transmitted bytes (a write elsewhere).
++ * write), then the scan for the transmitted bytes (a write elsewhere),
++ * and the fragment buffer, poisoned before the receive (a partial line).
 + * Test only: it busy-waits and reads the low GiB.
 + */
 +static void
 +bulk_debug_rx(BULKINFO_T *bi, vm_page_t *pages)
 +{
 +	PAGELIST_T *pagelist;
++	const uint8_t *frag;
 +	vm_paddr_t pa;
 +	unsigned int n;
 +	int bounced;
@@ -449,12 +473,19 @@
 +	DELAY(BULK_DEBUG_WAIT_US);
 +	bulk_debug_dump("200 ms later", pa, n, bounced);
 +	bulk_debug_scan(trunc_page(pa), pagelist->offset);
++	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
++		frag = (const uint8_t *)g_fragments_base +
++		    (pagelist->type - PAGELIST_READ_WITH_FRAGMENTS) *
++		    g_fragment_size;
++		bulk_debug_frag_line("head", frag);
++		bulk_debug_frag_line("tail", frag + g_cache_line_size);
++	}
 +}
 +
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +644,17 @@
+@@ -301,11 +675,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -474,7 +505,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +666,17 @@
+@@ -317,8 +697,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -493,7 +524,7 @@
  }
  
  void
-@@ -388,53 +746,118 @@
+@@ -388,53 +777,118 @@
   * Local functions
   */
  
@@ -642,7 +673,7 @@
  	pagelist_size = sizeof(PAGELIST_T) +
  		(num_pages * sizeof(pagelist->addrs[0])) +
  		(num_pages + 1) * sizeof(pages[0]);	/* +1: alignment */
-@@ -449,21 +872,27 @@
+@@ -449,21 +903,27 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -678,7 +709,7 @@
  		err = -ENOMEM;
  		goto failed_load;
  	}
-@@ -471,50 +900,47 @@
+@@ -471,50 +931,47 @@
  	vchiq_log_trace(vchiq_arm_log_level,
  		"create_pagelist - %p (%zu bytes @%p)", pagelist, count, buf);
  
@@ -759,7 +790,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +950,8 @@
+@@ -524,8 +981,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -770,13 +801,23 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +962,36 @@
+@@ -536,25 +993,46 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
 -			 PAGELIST_READ_WITH_FRAGMENTS + 
 +			 PAGELIST_READ_WITH_FRAGMENTS +
  			 (fragments - g_fragments_base)/g_fragment_size;
++		/*
++		 * bulk_debug 2: poison the buffer, so bulk_debug_rx() shows
++		 * whether the firmware wrote the partial lines.  The free
++		 * list link at its start is rewritten when it is freed.
++		 */
++		if (vchiq_bulk_debug >= 2) {
++			memset(fragments, BULK_DEBUG_FRAG_POISON,
++			    g_fragment_size);
++			wmb();
++		}
  	}
  
 -#if defined(__aarch64__)
@@ -817,7 +858,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +1016,27 @@
+@@ -579,6 +1057,27 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -845,7 +886,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +1060,12 @@
+@@ -602,7 +1101,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -859,7 +900,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,12 +1078,15 @@
+@@ -615,12 +1119,15 @@
  		up(&g_free_fragments_sema);
  	}
  

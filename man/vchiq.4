@@ -1,5 +1,5 @@
 .\" Manual page for the vchiq module built by this repository.
-.Dd December 3, 2026
+.Dd December 5, 2026
 .Dt VCHIQ 4
 .Os
 .Sh NAME
@@ -75,6 +75,10 @@ place in RAM that holds the first 16 bytes of the last transmit (any byte
 below 1 GiB, the receive's page offset above), each named as the receive
 page, the transmit page or the transmit user page when it is one of them.
 The scan reads the whole RAM and takes seconds per receive.
+A receive with partial cache lines also has its fragment buffer filled with
+the byte 0xa5 when it is queued, and prints for the head and the tail line
+how many bytes are no longer 0xa5 and the first 16 bytes: the bytes the
+firmware wrote for the partial lines.
 The lines start with
 .Dq vchiq bulk:
 and go to the console and

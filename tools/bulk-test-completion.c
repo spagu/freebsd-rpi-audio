@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 
 #include "bulk-test-client.h"
 
@@ -16,12 +17,26 @@ struct BulkWait bulkSeen;
 static int fd = -1;
 static pthread_t thread;
 
+/* With -v, print what the service sent. */
+static void
+printMessage(const VCHIQ_HEADER_T *header)
+{
+	char line[16 + 4 * BULK_MSG_BYTES];
+
+	if (!bulkOpt.verbose || header == NULL)
+		return;
+	bulkMessageLine(line, sizeof(line), (const uint8_t *)header->data,
+	    (size_t)header->size);
+	printf("%s\n", line);
+}
+
 /* Counts the reasons the test waits for; the others are ignored. */
 static void
-noteCompletion(VCHIQ_REASON_T reason)
+noteCompletion(const VCHIQ_COMPLETION_DATA_T *comp)
 {
-	switch (reason) {
+	switch (comp->reason) {
 	case VCHIQ_MESSAGE_AVAILABLE:
+		printMessage(comp->header);
 		bulkWaitNote(&bulkSeen, BULK_EVENT_MESSAGE);
 		break;
 	case VCHIQ_BULK_TRANSMIT_DONE:
@@ -40,7 +55,7 @@ noteCompletion(VCHIQ_REASON_T reason)
 /*
  * The driver delivers messages, bulk completions and closures only to a
  * thread that waits in AWAIT_COMPLETION; this one counts messages and bulk
- * ends and does nothing else.
+ * ends, and with -v prints the messages.
  */
 static void *
 completionThread(void *arg)
@@ -70,7 +85,7 @@ completionThread(void *arg)
 			return (NULL);
 		}
 		for (i = 0; i < (int)await.count; i++)
-			noteCompletion(comp[i].reason);
+			noteCompletion(&comp[i]);
 	}
 }
 

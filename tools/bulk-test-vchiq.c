@@ -89,7 +89,7 @@ vcConfigure(unsigned handle, size_t blocksize)
 	VCHIQ_QUEUE_MESSAGE_T msg = { handle, 1, &element };
 	struct BulkMark mark;
 
-	bulkMakeConfig(&cfg, blocksize, bulkOpt.txOnly);
+	bulkMakeConfig(&cfg, blocksize, bulkOpt.txOnly, bulkOpt.verify);
 	bulkWaitMark(&bulkSeen, &mark);
 	if (ioctl(fd, VCHIQ_IOC_QUEUE_MESSAGE, &msg) < 0) {
 		printf("config message: %s\n", strerror(errno));

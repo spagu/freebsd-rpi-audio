@@ -11,7 +11,8 @@
  * and the end is "run: N of M passed".
  *
  *   bulk-test [-m run|abort|probe] [-p quick|full] [-s name] [-d device]
- *             [-r repeat] [-a rounds] [-t seconds] [-M maxBytes] [-x] [-v]
+ *             [-r repeat] [-a rounds] [-t seconds] [-M maxBytes] [-x] [-V]
+ *             [-v]
  *
  * run    the table of sizes and offsets of bulk-test-lib.c.
  * probe  only open the service and wait for the reply to the
@@ -38,6 +39,10 @@
  * wait is a timed wait here) and the close of a service.  When one of them
  * times out the service is left open, the run stops ("stopped: ...") and
  * the exit status is 1: closing would wait for the firmware without limit.
+ *
+ * -V sets the verify field of the configuration message (what the service
+ * does with it is not documented; the client compares the echo anyway).
+ * -v prints every message the service sends ("message N bytes: ..").
  *
  * Exit status: 0 every run passed, 1 a run failed, 64 bad arguments,
  * 69 the device could not be used.

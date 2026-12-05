@@ -19,6 +19,7 @@ main(void)
 	testConfig();
 	testPattern();
 	testDiffBytes();
+	testMessageLine();
 	testCanary();
 	testTally();
 	testWait();
