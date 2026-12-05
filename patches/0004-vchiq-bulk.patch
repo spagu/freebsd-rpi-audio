@@ -214,7 +214,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +395,214 @@
+@@ -285,6 +395,239 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -312,6 +312,7 @@
 +static uint8_t bulk_debug_tx_head[BULK_DEBUG_BYTES];
 +static unsigned int bulk_debug_tx_len;
 +static vm_paddr_t bulk_debug_tx_pa;
++static vm_paddr_t bulk_debug_tx_user;
 +
 +/* The bytes the first data page holds at pa, with its head offset. */
 +static unsigned int
@@ -330,6 +331,9 @@
 +
 +	bulk_debug_tx_len = bulk_debug_head(bi->pagelist, &pa);
 +	bulk_debug_tx_pa = trunc_page(pa);
++	bulk_debug_tx_user = VM_PAGE_TO_PHYS(PAGELIST_PAGES(bi->pagelist,
++	    (bi->pagelist->length + bi->pagelist->offset + PAGE_SIZE - 1) /
++	    PAGE_SIZE)[0]);
 +	memcpy(bulk_debug_tx_head, (void *)PHYS_TO_DMAP(pa),
 +	    bulk_debug_tx_len);
 +}
@@ -359,16 +363,33 @@
 +	printf("\n");
 +}
 +
++/* Print a match of the scan, naming the pages of the last bulks. */
++static void
++bulk_debug_match(vm_paddr_t pa, vm_paddr_t rxpage, unsigned int hits)
++{
++	vm_paddr_t page;
++
++	if (hits > BULK_DEBUG_HITS)
++		return;
++	page = trunc_page(pa);
++	printf("vchiq bulk: rx scan match phys %#jx%s\n", (uintmax_t)pa,
++	    page == rxpage ? " (receive page)" :
++	    page == bulk_debug_tx_pa ? " (transmit page)" :
++	    page == bulk_debug_tx_user ? " (transmit user page)" : "");
++}
++
 +/*
-+ * Look for the head of the last transmit in the memory the VideoCore can
-+ * reach (phys_avail below VCHIQ_DMA_LOWADDR), at any byte.  A match that
-+ * is neither the transmit page nor the receive page is where the echo
-+ * went.  phys_avail leaves out the kernel and the firmware's memory.
++ * Look for the head of the last transmit in RAM (phys_avail, which leaves
++ * out the kernel and the firmware's memory).  Below VCHIQ_DMA_LOWADDR, the
++ * memory the VideoCore reaches, at any byte; above it at the page offset
++ * of the receive only, which a write through a wrong address window
++ * keeps.  A match that is neither page of the transmit nor the receive
++ * page is where the echo went, or an older bulk with the same bytes.
 + */
 +static void
-+bulk_debug_scan(vm_paddr_t rxpage)
++bulk_debug_scan(vm_paddr_t rxpage, vm_offset_t offset)
 +{
-+	vm_paddr_t end, page, pa;
++	vm_paddr_t end, lim, pa, start;
 +	const uint8_t *p;
 +	unsigned int hits, i, len;
 +
@@ -378,25 +399,29 @@
 +		    len);
 +		return;
 +	}
++	lim = (vm_paddr_t)VCHIQ_DMA_LOWADDR + 1;
 +	hits = 0;
 +	for (i = 0; phys_avail[i + 1] != 0; i += 2) {
-+		end = MIN(phys_avail[i + 1], (vm_paddr_t)VCHIQ_DMA_LOWADDR + 1);
-+		for (pa = phys_avail[i]; pa + len <= end; pa++) {
++		start = phys_avail[i];
++		end = phys_avail[i + 1];
++		for (pa = start; pa < MIN(end, lim) && pa + len <= end; pa++) {
 +			p = (const uint8_t *)PHYS_TO_DMAP(pa);
-+			if (p[0] != bulk_debug_tx_head[0] ||
-+			    memcmp(p, bulk_debug_tx_head, len) != 0)
++			if (p[0] == bulk_debug_tx_head[0] &&
++			    memcmp(p, bulk_debug_tx_head, len) == 0)
++				bulk_debug_match(pa, rxpage, ++hits);
++		}
++		pa = trunc_page(MAX(start, lim)) + offset;
++		for (; pa + len <= end; pa += PAGE_SIZE) {
++			if (pa < MAX(start, lim))
 +				continue;
-+			hits++;
-+			if (hits > BULK_DEBUG_HITS)
-+				continue;
-+			page = trunc_page(pa);
-+			printf("vchiq bulk: rx scan match phys %#jx%s\n",
-+			    (uintmax_t)pa, page == rxpage ? " (receive page)" :
-+			    page == bulk_debug_tx_pa ? " (transmit page)" : "");
++			p = (const uint8_t *)PHYS_TO_DMAP(pa);
++			if (memcmp(p, bulk_debug_tx_head, len) == 0)
++				bulk_debug_match(pa, rxpage, ++hits);
 +		}
 +	}
-+	printf("vchiq bulk: rx scan %u matches of %u bytes below %#x\n",
-+	    hits, len, VCHIQ_DMA_LOWADDR + 1);
++	printf("vchiq bulk: rx scan %u matches of %u bytes (all bytes below "
++	    "%#jx, offset %#jx above)\n", hits, len, (uintmax_t)lim,
++	    (uintmax_t)offset);
 +}
 +
 +/*
@@ -423,13 +448,13 @@
 +	bulk_debug_dump("at done", pa, n, bounced);
 +	DELAY(BULK_DEBUG_WAIT_US);
 +	bulk_debug_dump("200 ms later", pa, n, bounced);
-+	bulk_debug_scan(trunc_page(pa));
++	bulk_debug_scan(trunc_page(pa), pagelist->offset);
 +}
 +
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +619,17 @@
+@@ -301,11 +644,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -449,7 +474,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +641,17 @@
+@@ -317,8 +666,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -468,7 +493,7 @@
  }
  
  void
-@@ -388,53 +721,118 @@
+@@ -388,53 +746,118 @@
   * Local functions
   */
  
@@ -617,7 +642,7 @@
  	pagelist_size = sizeof(PAGELIST_T) +
  		(num_pages * sizeof(pagelist->addrs[0])) +
  		(num_pages + 1) * sizeof(pages[0]);	/* +1: alignment */
-@@ -449,21 +847,27 @@
+@@ -449,21 +872,27 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -653,7 +678,7 @@
  		err = -ENOMEM;
  		goto failed_load;
  	}
-@@ -471,50 +875,47 @@
+@@ -471,50 +900,47 @@
  	vchiq_log_trace(vchiq_arm_log_level,
  		"create_pagelist - %p (%zu bytes @%p)", pagelist, count, buf);
  
@@ -734,7 +759,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +925,8 @@
+@@ -524,8 +950,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -745,7 +770,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +937,36 @@
+@@ -536,25 +962,36 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -792,7 +817,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +991,27 @@
+@@ -579,6 +1016,27 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -820,7 +845,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +1035,12 @@
+@@ -602,7 +1060,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -834,7 +859,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,12 +1053,15 @@
+@@ -615,12 +1078,15 @@
  		up(&g_free_fragments_sema);
  	}
  
