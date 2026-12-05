@@ -50,7 +50,7 @@ transport, and creates the device node
 .Pa /dev/vchiq .
 The device node is owned by root, group wheel, mode 0600.
 .Pp
-The driver has two sysctl variables, both also loader tunables:
+The driver has three sysctl variables, all also loader tunables:
 .Bl -tag -width indent
 .It Va hw.vchiq.bulk_debug
 Default 0.
@@ -68,10 +68,23 @@ for a receive,
 for a transmit, or
 .Dq aborted, no done message
 when the count is -1.
+When set to 2 (test only), a receive also prints, before busdma syncs its
+pages: the pagelist as it is then, the first 16 bytes of the first data page
+as RAM holds them, the same bytes again 200 ms later (a busy wait), and every
+place in RAM that holds the first 16 bytes of the last transmit (any byte
+below 1 GiB, the receive's page offset above), each named as the receive
+page, the transmit page or the transmit user page when it is one of them.
+The scan reads the whole RAM and takes seconds per receive.
 The lines start with
 .Dq vchiq bulk:
 and go to the console and
 .Xr dmesg 8 .
+.It Va hw.vchiq.bulk_alias
+Test only.
+Default \-1, which keeps the bus address the driver computes.
+A value from 0 to 3 replaces the top two bits of the bus address of every
+bulk data page with it (3 is the 0xC0000000 window the driver uses).
+It is read for every bulk, so it can be changed between bulks.
 .It Va hw.vchiq.bulk_lowaddr
 Test only; read-only, read from the loader environment when the module is
 loaded.
@@ -107,7 +120,8 @@ all fail, the console shows
 and the driver stays loaded and keeps working.
 Removing it takes a reboot.
 .Sh LOADER TUNABLES
-.Va hw.vchiq.bulk_debug
+.Va hw.vchiq.bulk_debug ,
+.Va hw.vchiq.bulk_alias
 and
 .Va hw.vchiq.bulk_lowaddr
 (see above).
