@@ -34,14 +34,23 @@
  
  #include <vm/vm.h>
  #include <vm/pmap.h>
-@@ -53,10 +55,21 @@
+@@ -45,6 +47,7 @@
+ #include <vm/vm_page.h>
+ #include <vm/vm_pager.h>
+ #include <vm/vm_param.h>
++#include <vm/vm_phys.h>
+ 
+ #include <machine/bus.h>
+ #include <machine/cpu.h>
+@@ -53,10 +56,34 @@
  
  MALLOC_DEFINE(M_VCPAGELIST, "vcpagelist", "VideoCore pagelist memory");
  
 +/*
 + * hw.vchiq.bulk_debug: when set, every bulk prints what the VideoCore is
 + * about to receive (see bulk_debug_print()) and how it ended (see
-+ * bulk_debug_done()).  Off by default.
++ * bulk_debug_done()).  At 2 a receive is also checked before its pages
++ * are synced (see bulk_debug_rx()).  Off by default.
 + */
 +static SYSCTL_NODE(_hw, OID_AUTO, vchiq, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
 +    "VCHIQ");
@@ -50,6 +59,18 @@
 +    &vchiq_bulk_debug, 0,
 +    "Print every bulk before it is sent and when it ends");
 +
++/*
++ * hw.vchiq.bulk_alias: test only.  When 0 to 3, the top two bits of the
++ * VideoCore bus address of every bulk data page, in place of those
++ * PHYS_TO_VCBUS gives (3, the 0xC0000000 window, on both boards).  Read
++ * for each bulk, so a test can change it between bulks.  -1, the
++ * default, keeps PHYS_TO_VCBUS.
++ */
++static int vchiq_bulk_alias = -1;
++SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_alias, CTLFLAG_RWTUN,
++    &vchiq_bulk_alias, 0,
++    "Test only: top two bits of bulk data bus addresses (-1 keeps them)");
++
  #define TOTAL_SLOTS (VCHIQ_SLOT_ZERO_SLOTS + 2 * 32)
  
  #define VCHIQ_DOORBELL_IRQ IRQ_ARM_DOORBELL_0
@@ -57,7 +78,7 @@
  
  #include "vchiq_arm.h"
  #include "vchiq_2835.h"
-@@ -71,6 +84,26 @@
+@@ -71,6 +98,26 @@
   */
  #define VCHIQ_DMA_LOWADDR	0x3fffffff
  
@@ -84,7 +105,7 @@
  /* The data cache line of the ARM cores; the device tree may override it. */
  #if defined(__aarch64__)
  int g_cache_line_size = 64;
-@@ -95,6 +128,12 @@
+@@ -95,6 +142,12 @@
  /* BSD DMA */
  bus_dma_tag_t bcm_slots_dma_tag;
  bus_dmamap_t bcm_slots_dma_map;
@@ -97,7 +118,7 @@
  
  static char *g_fragments_base;
  static char *g_free_fragments;
-@@ -102,10 +141,17 @@
+@@ -102,10 +155,17 @@
  
  static DEFINE_SEMAPHORE(g_free_fragments_mutex);
  
@@ -115,7 +136,7 @@
  	void		*buf;
  	size_t		size;
  } BULKINFO_T;
-@@ -117,6 +163,29 @@
+@@ -117,6 +177,29 @@
  static void
  free_pagelist(BULKINFO_T *bi, int actual);
  
@@ -145,7 +166,7 @@
  static void
  vchiq_dmamap_cb(void *arg, bus_dma_segment_t *segs, int nseg, int err)
  {
-@@ -211,6 +280,30 @@
+@@ -211,6 +294,30 @@
  	*(char **)&g_fragments_base[i*g_fragment_size] = NULL;
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
@@ -176,7 +197,7 @@
  	if (vchiq_init_state(state, vchiq_slot_zero, 0/*slave*/) !=
  		VCHIQ_SUCCESS) {
  		err = -EINVAL;
-@@ -228,6 +321,8 @@
+@@ -228,6 +335,8 @@
     return 0;
  
  failed_vchiq_init:
@@ -185,7 +206,7 @@
  failed_init_slots:
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  failed_load:
-@@ -242,6 +337,7 @@
+@@ -242,6 +351,7 @@
  vchiq_platform_exit(VCHIQ_STATE_T *state)
  {
  
@@ -193,10 +214,17 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +381,83 @@
+@@ -285,6 +395,214 @@
  	return VCHIQ_SUCCESS;
  }
  
++/*
++ * The data pages of a bulk lie below VCHIQ_DMA_LOWADDR, so the low 30
++ * bits of a bus address are the ARM physical address whatever window the
++ * top two bits (hw.vchiq.bulk_alias) select.
++ */
++#define	BULK_DEBUG_PHYS(raw)	((vm_paddr_t)((raw) & ~PAGE_MASK & 0x3fffffff))
++
 +/* The most page entries bulk_debug_print() prints for one bulk. */
 +#define	BULK_DEBUG_ENTRIES	16
 +
@@ -236,12 +264,12 @@
 +		n = MIN((raw & PAGE_MASK) + 1, num_pages - page);
 +		bounced = 0;
 +		for (i = 0; i < n; i++)
-+			if (VCBUS_TO_ARMC((raw & ~PAGE_MASK) + i * PAGE_SIZE) !=
++			if (BULK_DEBUG_PHYS(raw) + i * PAGE_SIZE !=
 +			    VM_PAGE_TO_PHYS(pages[page + i]))
 +				bounced++;
 +		printf("vchiq bulk:   addrs[%u] raw %#x: bus %#x phys %#jx "
 +		    "(user page %#jx), %u pages, %u bounced\n", e, raw,
-+		    raw & ~PAGE_MASK, (uintmax_t)VCBUS_TO_ARMC(raw & ~PAGE_MASK),
++		    raw & ~PAGE_MASK, (uintmax_t)BULK_DEBUG_PHYS(raw),
 +		    (uintmax_t)VM_PAGE_TO_PHYS(pages[page]), n, bounced);
 +		page += n;
 +	}
@@ -274,10 +302,134 @@
 +	    (uintmax_t)bi->pagelist_bus, bi->size, bulk->actual, how);
 +}
 +
++/* bulk_debug 2, test only. */
++#define	BULK_DEBUG_BYTES	16	/* bytes shown and searched for */
++#define	BULK_DEBUG_MIN_MATCH	8	/* shorter heads are not searched */
++#define	BULK_DEBUG_HITS		16	/* most matches printed */
++#define	BULK_DEBUG_WAIT_US	200000	/* second look at the receive page */
++
++/* The head of the last transmit and the page the firmware read it from. */
++static uint8_t bulk_debug_tx_head[BULK_DEBUG_BYTES];
++static unsigned int bulk_debug_tx_len;
++static vm_paddr_t bulk_debug_tx_pa;
++
++/* The bytes the first data page holds at pa, with its head offset. */
++static unsigned int
++bulk_debug_head(PAGELIST_T *pagelist, vm_paddr_t *pa)
++{
++	*pa = BULK_DEBUG_PHYS(pagelist->addrs[0]) + pagelist->offset;
++	return (MIN(BULK_DEBUG_BYTES,
++	    MIN(pagelist->length, PAGE_SIZE - pagelist->offset)));
++}
++
++/* Keep the head of a transmit, which the echo should send back. */
++static void
++bulk_debug_tx(BULKINFO_T *bi)
++{
++	vm_paddr_t pa;
++
++	bulk_debug_tx_len = bulk_debug_head(bi->pagelist, &pa);
++	bulk_debug_tx_pa = trunc_page(pa);
++	memcpy(bulk_debug_tx_head, (void *)PHYS_TO_DMAP(pa),
++	    bulk_debug_tx_len);
++}
++
++/*
++ * Print n bytes at pa as RAM holds them.  A bounce page belongs to busdma
++ * and was synced before the bulk, so its lines can be invalidated here;
++ * a user page is read as the cache has it.
++ */
++static void
++bulk_debug_dump(const char *when, vm_paddr_t pa, unsigned int n,
++    int bounced)
++{
++	vm_offset_t va, line;
++	unsigned int i;
++
++	va = PHYS_TO_DMAP(pa);
++	if (bounced) {
++		line = rounddown2(va, g_cache_line_size);
++		cpu_dcache_inv_range((void *)line,
++		    roundup2(va + n, g_cache_line_size) - line);
++	}
++	printf("vchiq bulk: rx %s phys %#jx (%s):", when, (uintmax_t)pa,
++	    bounced ? "bounce page, from RAM" : "user page, cached");
++	for (i = 0; i < n; i++)
++		printf(" %02x", ((uint8_t *)va)[i]);
++	printf("\n");
++}
++
++/*
++ * Look for the head of the last transmit in the memory the VideoCore can
++ * reach (phys_avail below VCHIQ_DMA_LOWADDR), at any byte.  A match that
++ * is neither the transmit page nor the receive page is where the echo
++ * went.  phys_avail leaves out the kernel and the firmware's memory.
++ */
++static void
++bulk_debug_scan(vm_paddr_t rxpage)
++{
++	vm_paddr_t end, page, pa;
++	const uint8_t *p;
++	unsigned int hits, i, len;
++
++	len = bulk_debug_tx_len;
++	if (len < BULK_DEBUG_MIN_MATCH) {
++		printf("vchiq bulk: rx scan skipped, transmit head %u bytes\n",
++		    len);
++		return;
++	}
++	hits = 0;
++	for (i = 0; phys_avail[i + 1] != 0; i += 2) {
++		end = MIN(phys_avail[i + 1], (vm_paddr_t)VCHIQ_DMA_LOWADDR + 1);
++		for (pa = phys_avail[i]; pa + len <= end; pa++) {
++			p = (const uint8_t *)PHYS_TO_DMAP(pa);
++			if (p[0] != bulk_debug_tx_head[0] ||
++			    memcmp(p, bulk_debug_tx_head, len) != 0)
++				continue;
++			hits++;
++			if (hits > BULK_DEBUG_HITS)
++				continue;
++			page = trunc_page(pa);
++			printf("vchiq bulk: rx scan match phys %#jx%s\n",
++			    (uintmax_t)pa, page == rxpage ? " (receive page)" :
++			    page == bulk_debug_tx_pa ? " (transmit page)" : "");
++		}
++	}
++	printf("vchiq bulk: rx scan %u matches of %u bytes below %#x\n",
++	    hits, len, VCHIQ_DMA_LOWADDR + 1);
++}
++
++/*
++ * bulk_debug 2: what a finished receive left in memory before busdma
++ * syncs it.  The pagelist as the firmware may have changed it, the head
++ * of the first data page right away and BULK_DEBUG_WAIT_US later (a late
++ * write), then the scan for the transmitted bytes (a write elsewhere).
++ * Test only: it busy-waits and reads the low GiB.
++ */
++static void
++bulk_debug_rx(BULKINFO_T *bi, vm_page_t *pages)
++{
++	PAGELIST_T *pagelist;
++	vm_paddr_t pa;
++	unsigned int n;
++	int bounced;
++
++	pagelist = bi->pagelist;
++	printf("vchiq bulk: rx pagelist now length %u type %u offset %u "
++	    "addrs[0] %#x\n", pagelist->length, pagelist->type,
++	    pagelist->offset, pagelist->addrs[0]);
++	n = bulk_debug_head(pagelist, &pa);
++	bounced = trunc_page(pa) != VM_PAGE_TO_PHYS(pages[0]);
++	bulk_debug_dump("at done", pa, n, bounced);
++	DELAY(BULK_DEBUG_WAIT_US);
++	bulk_debug_dump("200 ms later", pa, n, bounced);
++	bulk_debug_scan(trunc_page(pa));
++}
++
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +474,15 @@
+@@ -301,11 +619,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -292,10 +444,12 @@
 +	bulk->data = (void *)(uintptr_t)bi->pagelist_bus;
 +	if (vchiq_bulk_debug != 0)
 +		bulk_debug_print(bi, dir);
++	if (vchiq_bulk_debug >= 2 && dir == VCHIQ_BULK_TRANSMIT)
++		bulk_debug_tx(bi);
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +494,17 @@
+@@ -317,8 +641,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -314,7 +468,7 @@
  }
  
  void
-@@ -388,53 +574,115 @@
+@@ -388,53 +721,118 @@
   * Local functions
   */
  
@@ -326,6 +480,7 @@
 +	uint32_t	*addrs;
 +	unsigned int	num_pages;
 +	vm_offset_t	offset;
++	int		alias;		/* hw.vchiq.bulk_alias */
 +	int		error;
 +};
 +
@@ -386,6 +541,8 @@
 +			return;
 +		}
 +		addr = PHYS_TO_VCBUS(trunc_page(segs[i].ds_addr));
++		if (pl->alias >= 0 && pl->alias <= 3)
++			addr = (addr & 0x3fffffff) | ((bus_addr_t)pl->alias << 30);
 +		if (i > 0 && addr == next && run < PAGE_SIZE - 1) {
 +			next += PAGE_SIZE;
 +			run++;
@@ -460,7 +617,7 @@
  	pagelist_size = sizeof(PAGELIST_T) +
  		(num_pages * sizeof(pagelist->addrs[0])) +
  		(num_pages + 1) * sizeof(pages[0]);	/* +1: alignment */
-@@ -449,21 +697,27 @@
+@@ -449,21 +847,27 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -496,7 +653,7 @@
  		err = -ENOMEM;
  		goto failed_load;
  	}
-@@ -471,50 +725,46 @@
+@@ -471,50 +875,47 @@
  	vchiq_log_trace(vchiq_arm_log_level,
  		"create_pagelist - %p (%zu bytes @%p)", pagelist, count, buf);
  
@@ -555,6 +712,7 @@
 +	pl.addrs = pagelist->addrs;
 +	pl.num_pages = num_pages;
 +	pl.offset = offset;
++	pl.alias = vchiq_bulk_alias;
 +	pl.error = EINVAL;
 +	mem = memdesc_vmpages(pages, count, offset);
 +	err = bus_dmamap_load_mem(g_data_dma_tag, bi->data_dma_map, &mem,
@@ -576,7 +734,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +774,8 @@
+@@ -524,8 +925,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -587,7 +745,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +786,36 @@
+@@ -536,25 +937,36 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -634,7 +792,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +840,24 @@
+@@ -579,6 +991,27 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -645,6 +803,9 @@
 +	 */
 +	if (actual > (int)pagelist->length)
 +		actual = pagelist->length;
++
++	if (vchiq_bulk_debug >= 2 && pagelist->type != PAGELIST_WRITE)
++		bulk_debug_rx(bi, pages);
 +
 +	/*
 +	 * Make what the firmware wrote visible, and copy bounce pages back,
@@ -659,7 +820,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +881,12 @@
+@@ -602,7 +1035,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -673,7 +834,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,12 +899,15 @@
+@@ -615,12 +1053,15 @@
  		up(&g_free_fragments_sema);
  	}
  
