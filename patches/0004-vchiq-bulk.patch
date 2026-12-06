@@ -24,17 +24,20 @@
  
 --- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_2835_arm.c
 +++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_2835_arm.c
-@@ -34,7 +34,9 @@
+@@ -33,8 +33,12 @@
+ 
  #include <interface/compat/vchi_bsd.h>
  
++#include <sys/lock.h>
  #include <sys/malloc.h>
 +#include <sys/memdesc.h>
  #include <sys/rwlock.h>
++#include <sys/sx.h>
 +#include <sys/sysctl.h>
  
  #include <vm/vm.h>
  #include <vm/pmap.h>
-@@ -45,18 +47,46 @@
+@@ -45,18 +49,50 @@
  #include <vm/vm_page.h>
  #include <vm/vm_pager.h>
  #include <vm/vm_param.h>
@@ -54,14 +57,18 @@
 + * bulk_debug_done()).  At 2 a receive is also checked before its pages
 + * are synced (see bulk_debug_rx()), and the hw.vchiq.bulk_floor block of
 + * a transmit is taken as it is, its old contents kept for the receive that
-+ * follows (see bulk_debug_floor_old()).  Off by default.
++ * follows (see bulk_debug_floor_old()).  3 does all of 2, and every
++ * transmit sends the firmware page entries into the probe block in place
++ * of its data (see bulk_probe_data()); leaving 3 frees that block.  Off
++ * by default.
 + */
 +static SYSCTL_NODE(_hw, OID_AUTO, vchiq, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
 +    "VCHIQ");
 +static int vchiq_bulk_debug;
-+SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_debug, CTLFLAG_RWTUN,
-+    &vchiq_bulk_debug, 0,
-+    "Print every bulk before it is sent and when it ends");
++static int vchiq_bulk_debug_sysctl(SYSCTL_HANDLER_ARGS);
++SYSCTL_PROC(_hw_vchiq, OID_AUTO, bulk_debug, CTLFLAG_RWTUN | CTLTYPE_INT |
++    CTLFLAG_MPSAFE, NULL, 0, vchiq_bulk_debug_sysctl, "I",
++    "Print every bulk before it is sent and when it ends (3: probe)");
 +
 +/*
 + * hw.vchiq.bulk_alias: test only.  When 0 to 3, the top two bits of the
@@ -82,7 +89,7 @@
  
  #include "vchiq_arm.h"
  #include "vchiq_2835.h"
-@@ -71,6 +101,99 @@
+@@ -71,6 +107,135 @@
   */
  #define VCHIQ_DMA_LOWADDR	0x3fffffff
  
@@ -125,6 +132,42 @@
 +SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_floor_uncached, CTLFLAG_RWTUN,
 +    &vchiq_bulk_floor_uncached, 0,
 +    "Test only: map the hw.vchiq.bulk_floor data block uncached");
++
++/*
++ * hw.vchiq.bulk_probe_*: test only, used at hw.vchiq.bulk_debug 3 (see
++ * bulk_probe_data()).  The probe block is size bytes of contiguous pages
++ * at or above floor and below the lowaddr of the data tag, mapped
++ * uncached, every 32-bit word holding its own physical address.  floor
++ * and size are read when the block is taken: at the first transmit under
++ * bulk_debug 3, after the block was freed.  page is the index in the block
++ * of the page the first entry of a transmit names, count the low 12 bits
++ * of that entry (-1: the number of pages of the transfer that follow it,
++ * as the normal path writes them); both are read for every transmit.  An
++ * entry that would name a page outside the block refuses the transmit.
++ */
++#define	BULK_PROBE_DEFAULT	(64UL * 1024 * 1024)
++#define	BULK_PROBE_MIN		(1UL * 1024 * 1024)
++#define	BULK_PROBE_MAX		(256UL * 1024 * 1024)
++
++static u_long vchiq_bulk_probe_floor = BULK_PROBE_DEFAULT;
++SYSCTL_ULONG(_hw_vchiq, OID_AUTO, bulk_probe_floor, CTLFLAG_RWTUN,
++    &vchiq_bulk_probe_floor, 0,
++    "Test only: lowest physical address of the bulk_debug 3 probe block");
++
++static u_long vchiq_bulk_probe_size = BULK_PROBE_DEFAULT;
++SYSCTL_ULONG(_hw_vchiq, OID_AUTO, bulk_probe_size, CTLFLAG_RWTUN,
++    &vchiq_bulk_probe_size, 0,
++    "Test only: size of the bulk_debug 3 probe block in bytes");
++
++static u_int vchiq_bulk_probe_page;
++SYSCTL_UINT(_hw_vchiq, OID_AUTO, bulk_probe_page, CTLFLAG_RWTUN,
++    &vchiq_bulk_probe_page, 0,
++    "Test only: probe block page the first entry of a transmit names");
++
++static int vchiq_bulk_probe_count = -1;
++SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_probe_count, CTLFLAG_RWTUN,
++    &vchiq_bulk_probe_count, 0,
++    "Test only: low 12 bits of the first probe entry (-1: the page count)");
 +
 +/*
 + * hw.vchiq.firmware_memory: the memory split as the firmware reports it,
@@ -182,7 +225,7 @@
  /* The data cache line of the ARM cores; the device tree may override it. */
  #if defined(__aarch64__)
  int g_cache_line_size = 64;
-@@ -95,6 +218,12 @@
+@@ -95,6 +260,12 @@
  /* BSD DMA */
  bus_dma_tag_t bcm_slots_dma_tag;
  bus_dmamap_t bcm_slots_dma_map;
@@ -195,7 +238,7 @@
  
  static char *g_fragments_base;
  static char *g_free_fragments;
-@@ -102,10 +231,22 @@
+@@ -102,10 +273,23 @@
  
  static DEFINE_SEMAPHORE(g_free_fragments_mutex);
  
@@ -215,13 +258,16 @@
 +	vm_size_t	floor_data_size;
 +	vm_size_t	floor_pagelist_size;	/* 0: pagelist from busdma */
 +	bool		floor_data_uncached;
++	bool		probe;		/* data entries into the probe block */
  	void		*buf;
  	size_t		size;
  } BULKINFO_T;
-@@ -117,6 +258,29 @@
- static void
+@@ -118,6 +302,32 @@
  free_pagelist(BULKINFO_T *bi, int actual);
  
+ static void
++bulk_probe_exit(void);
++
 +/*
 + * Returns the lowaddr of the bulk data tag: hw.vchiq.bulk_lowaddr when it
 + * is within [VCHIQ_DATA_LOWADDR_MIN, VCHIQ_DMA_LOWADDR], else the default.
@@ -245,10 +291,11 @@
 +	return (vchiq_bulk_lowaddr);
 +}
 +
- static void
++static void
  vchiq_dmamap_cb(void *arg, bus_dma_segment_t *segs, int nseg, int err)
  {
-@@ -211,6 +375,30 @@
+ 	bus_addr_t *addr;
+@@ -211,6 +421,30 @@
  	*(char **)&g_fragments_base[i*g_fragment_size] = NULL;
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
@@ -279,7 +326,7 @@
  	if (vchiq_init_state(state, vchiq_slot_zero, 0/*slave*/) !=
  		VCHIQ_SUCCESS) {
  		err = -EINVAL;
-@@ -228,6 +416,8 @@
+@@ -228,6 +462,8 @@
     return 0;
  
  failed_vchiq_init:
@@ -288,15 +335,16 @@
  failed_init_slots:
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  failed_load:
-@@ -242,6 +432,7 @@
+@@ -242,6 +478,8 @@
  vchiq_platform_exit(VCHIQ_STATE_T *state)
  {
  
++	bulk_probe_exit();
 +	bus_dma_tag_destroy(g_data_dma_tag);
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +476,523 @@
+@@ -285,6 +523,913 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -443,6 +491,387 @@
 +}
 +
 +/*
++ * hw.vchiq.bulk_debug 3, test only: which memory does the firmware read
++ * for a data page entry?  Every transmit gets page entries into the probe
++ * block, whose 32-bit words each hold their own physical address, in
++ * place of its data; the echo the receive after it gets back then names
++ * the address the firmware read (see bulk_probe_rx()).  The firmware only
++ * reads the block, and the receive takes the path of bulk_debug 2.
++ *
++ * The helpers between the two markers below use no kernel interface, so
++ * tests/bulk-probe-test.sh takes them out of the patch and runs them on
++ * the host.  Keep them so.
++ */
++
++/* bulk probe helpers: begin */
++/* The longest receive bulk_probe_decode() reads. */
++#define	BULK_PROBE_ECHO_MAX	128
++
++/*
++ * Splits a receive of length bytes at page offset offset into the bytes
++ * the firmware writes to the fragment buffer: head, the bytes before the
++ * first cache line boundary (the start of the buffer), and tail, the bytes
++ * of the last partial line (the start of the second line).  line is the
++ * cache line size, a power of two.
++ */
++static void
++bulk_frag_split(unsigned int offset, unsigned int length, unsigned int line,
++    unsigned int *head, unsigned int *tail)
++{
++	*head = MIN((line - offset) & (line - 1), length);
++	*tail = *head < length ? (offset + length) & (line - 1) : 0;
++}
++
++/*
++ * Writes the fill: each 32-bit word of block (words of them, the first at
++ * address pa) holds its own address.
++ */
++static void
++bulk_probe_fill(uint32_t *block, uint32_t pa, size_t words)
++{
++	size_t i;
++
++	for (i = 0; i < words; i++)
++		block[i] = pa + (uint32_t)(i * sizeof(*block));
++}
++
++/* The byte the fill holds at address a (little endian, as the ARM). */
++static uint8_t
++bulk_probe_fill_byte(uint32_t a)
++{
++	return ((uint8_t)((a & ~3u) >> (8 * (a & 3))));
++}
++
++/*
++ * The page entries of a probe transmit of num_pages pages, into a block of
++ * block_pages pages whose first page has the bus address bus0.  The first
++ * entry names block page page with low in its low 12 bits (-1: the number
++ * of pages that follow it, up to num_pages); the pages of the transfer it
++ * does not cover follow it in the block, in entries of the normal form.
++ * Returns the number of entries, or 0 when low is out of range or an entry
++ * would name a page outside the block.  addrs has room for num_pages.
++ */
++static unsigned int
++bulk_probe_entries(uint32_t bus0, unsigned int block_pages, unsigned int page,
++    int low, unsigned int num_pages, uint32_t *addrs)
++{
++	unsigned int e, first, n, next;
++
++	if (low < -1 || low > (int)PAGE_MASK || num_pages == 0)
++		return (0);
++	first = low < 0 ? MIN(num_pages, PAGE_SIZE) : (unsigned int)low + 1;
++	if (page >= block_pages || block_pages - page < MAX(first, num_pages))
++		return (0);
++	addrs[0] = bus0 + page * PAGE_SIZE + first - 1;
++	for (e = 1, next = first; next < num_pages; e++, next += n) {
++		n = MIN(num_pages - next, PAGE_SIZE);
++		addrs[e] = bus0 + (page + next) * PAGE_SIZE + n - 1;
++	}
++	return (e);
++}
++
++/*
++ * The echo a receive of length bytes (at most BULK_PROBE_ECHO_MAX) at page
++ * offset offset left in its fragment buffer frag, by index in the echo:
++ * echo[i] is byte i where known[i] is 1.
++ */
++static void
++bulk_probe_echo(const uint8_t *frag, unsigned int offset, unsigned int length,
++    unsigned int line, uint8_t *echo, uint8_t *known)
++{
++	unsigned int head, tail;
++
++	bulk_frag_split(offset, length, line, &head, &tail);
++	memset(known, 0, length);
++	memcpy(echo, frag, head);
++	memset(known, 1, head);
++	memcpy(echo + length - tail, frag + line, tail);
++	memset(known + length - tail, 1, tail);
++}
++
++/* What bulk_probe_decode() found in an echo. */
++struct bulk_probe_decode {
++	uint32_t	read;	/* address of echo byte 0, when found */
++	uint32_t	first;	/* the first whole word, when words is not 0 */
++	unsigned int	known;	/* echo bytes known */
++	unsigned int	same;	/* of them, equal to the fill at means */
++	unsigned int	words;	/* whole words at the alignment chosen */
++	unsigned int	agree;	/* of them, giving read */
++	int		found;	/* read is backed by the words */
++};
++
++/*
++ * Reads the echo of a probe transmit of len bytes (at most
++ * BULK_PROBE_ECHO_MAX) whose entry means address means for byte 0.  If the
++ * firmware read byte i at R + i from the fill, the 4 bytes at an index i
++ * with R + i a multiple of 4 hold the word R + i, so every such word gives
++ * R as word - i.  Each of the 4 alignments is tried, that of means first;
++ * read is the R most words of one alignment give.  found needs 2 words
++ * that agree, or the only word there is.
++ */
++static void
++bulk_probe_decode(const uint8_t *echo, const uint8_t *known, unsigned int len,
++    uint32_t means, struct bulk_probe_decode *d)
++{
++	uint32_t r[BULK_PROBE_ECHO_MAX / 4], w[BULK_PROBE_ECHO_MAX / 4];
++	unsigned int a, agree, i, j, k, n;
++
++	memset(d, 0, sizeof(*d));
++	for (i = 0; i < len; i++) {
++		if (!known[i])
++			continue;
++		d->known++;
++		if (echo[i] == bulk_probe_fill_byte(means + i))
++			d->same++;
++	}
++	for (k = 0; k < 4; k++) {
++		a = (k - means) & 3;
++		for (n = 0, i = a; i + 4 <= len; i += 4) {
++			if (!known[i] || !known[i + 1] || !known[i + 2] ||
++			    !known[i + 3])
++				continue;
++			w[n] = (uint32_t)echo[i] | (uint32_t)echo[i + 1] << 8 |
++			    (uint32_t)echo[i + 2] << 16 |
++			    (uint32_t)echo[i + 3] << 24;
++			r[n] = w[n] - i;
++			n++;
++		}
++		for (i = 0; i < n; i++) {
++			for (agree = 0, j = 0; j < n; j++)
++				if (r[j] == r[i])
++					agree++;
++			if (agree > d->agree) {
++				d->agree = agree;
++				d->words = n;
++				d->read = r[i];
++				d->first = w[0];
++			}
++		}
++	}
++	d->found = d->agree >= 2 || (d->agree == 1 && d->words == 1);
++}
++/* bulk probe helpers: end */
++
++/*
++ * The probe block and the last probe transmit.  bulk_probe_lock guards
++ * the block; it is taken under the service's bulk_mutex on the bulk path
++ * and alone in the sysctl handler.  busy counts the probe transmits whose
++ * pagelist names the block: it is freed only when none is left.
++ */
++static struct sx bulk_probe_lock;
++SX_SYSINIT(bulk_probe_lock, &bulk_probe_lock, "vchiq bulk probe");
++
++static struct {
++	uint32_t	*kva;		/* NULL: no block */
++	vm_paddr_t	pa;
++	vm_size_t	size;
++	unsigned int	busy;
++} bulk_probe;
++
++/* The last transmit, for the receive after it; count 0: not a probe. */
++static struct {
++	uint32_t	entry;		/* addrs[0] as sent */
++	uint32_t	means;		/* address of byte 0 the entry names */
++	vm_paddr_t	lo, hi;		/* the filled range */
++	size_t		count;
++} bulk_probe_last;
++
++/* Frees the block when no transmit uses it.  bulk_probe_lock held. */
++static void
++bulk_probe_release(void)
++{
++	sx_assert(&bulk_probe_lock, SA_XLOCKED);
++	if (bulk_probe.kva == NULL || bulk_probe.busy != 0)
++		return;
++	kmem_free(bulk_probe.kva, bulk_probe.size);
++	printf("vchiq bulk: probe block phys %#jx freed\n",
++	    (uintmax_t)bulk_probe.pa);
++	bulk_probe.kva = NULL;
++}
++
++/*
++ * Takes and fills the block from hw.vchiq.bulk_probe_floor and _size.
++ * bulk_probe_lock held.  M_NOWAIT, see bulk_floor_alloc(): no block means
++ * ENOMEM and a console line, never a wait.
++ */
++static int
++bulk_probe_take(void)
++{
++	u_long floor, size;
++
++	sx_assert(&bulk_probe_lock, SA_XLOCKED);
++	floor = trunc_page(vchiq_bulk_probe_floor);
++	size = round_page(vchiq_bulk_probe_size);
++	if (floor < VCHIQ_DATA_LOWADDR_MIN || floor >= vchiq_bulk_lowaddr ||
++	    size < BULK_PROBE_MIN || size > BULK_PROBE_MAX ||
++	    size - 1 > vchiq_bulk_lowaddr - floor) {
++		printf("vchiq bulk: probe block floor %#lx size %#lx does not "
++		    "fit 0x%lx..%#lx with a size of %#lx..%#lx, transmit "
++		    "refused\n", floor, size, VCHIQ_DATA_LOWADDR_MIN,
++		    vchiq_bulk_lowaddr, BULK_PROBE_MIN, BULK_PROBE_MAX);
++		return (EINVAL);
++	}
++	bulk_probe.kva = bulk_floor_alloc(size, floor, VM_MEMATTR_UNCACHEABLE,
++	    false);
++	if (bulk_probe.kva == NULL) {
++		printf("vchiq bulk: no probe block of %#lx bytes between %#lx "
++		    "and %#lx, transmit refused\n", size, floor,
++		    vchiq_bulk_lowaddr);
++		return (ENOMEM);
++	}
++	bulk_probe.size = size;
++	bulk_probe.pa = pmap_kextract((vm_offset_t)bulk_probe.kva);
++	bulk_probe_fill(bulk_probe.kva, (uint32_t)bulk_probe.pa,
++	    size / sizeof(uint32_t));
++	/* Uncached already; no line of the block may stay in a cache. */
++	cpu_dcache_wbinv_range(bulk_probe.kva, size);
++	wmb();
++	printf("vchiq bulk: probe block phys %#jx..%#jx (%ju pages), every "
++	    "word holds its own physical address\n", (uintmax_t)bulk_probe.pa,
++	    (uintmax_t)(bulk_probe.pa + size - 1), (uintmax_t)atop(size));
++	return (0);
++}
++
++/*
++ * bulk_debug 3: the page entries of a transmit into the probe block, from
++ * hw.vchiq.bulk_probe_page and _count, with the window of
++ * hw.vchiq.bulk_alias.  The user data are not copied: the firmware reads
++ * the fill.  Returns 0, EINVAL for an entry outside the block or ENOMEM
++ * for no block, each with a console line.
++ */
++static int
++bulk_probe_data(BULKINFO_T *bi, PAGELIST_T *pagelist, unsigned int num_pages,
++    vm_offset_t offset, size_t count)
++{
++	unsigned int page;
++	int err, low;
++
++	sx_xlock(&bulk_probe_lock);
++	if (bulk_probe.kva == NULL && (err = bulk_probe_take()) != 0)
++		goto out;
++	page = vchiq_bulk_probe_page;
++	low = vchiq_bulk_probe_count;
++	if (bulk_probe_entries((uint32_t)bulk_data_bus(bulk_probe.pa,
++	    vchiq_bulk_alias), atop(bulk_probe.size), page, low, num_pages,
++	    pagelist->addrs) == 0) {
++		printf("vchiq bulk: probe page %u count %d for %u pages does "
++		    "not fit the %ju pages of the block, transmit refused\n",
++		    page, low, num_pages, (uintmax_t)atop(bulk_probe.size));
++		err = EINVAL;
++		goto out;
++	}
++	bulk_probe.busy++;
++	bi->probe = true;
++	bulk_probe_last.entry = pagelist->addrs[0];
++	bulk_probe_last.means = (uint32_t)(bulk_probe.pa + ptoa(page) + offset);
++	bulk_probe_last.lo = bulk_probe.pa;
++	bulk_probe_last.hi = bulk_probe.pa + bulk_probe.size;
++	bulk_probe_last.count = count;
++	err = 0;
++out:
++	sx_xunlock(&bulk_probe_lock);
++	return (err);
++}
++
++/* The end of a probe transmit; the block goes when bulk_debug left 3. */
++static void
++bulk_probe_done(BULKINFO_T *bi)
++{
++	sx_xlock(&bulk_probe_lock);
++	bulk_probe.busy--;
++	bi->probe = false;
++	if (vchiq_bulk_debug != 3)
++		bulk_probe_release();
++	sx_xunlock(&bulk_probe_lock);
++}
++
++/* vchiq_platform_exit(): the block, if no transmit holds it. */
++static void
++bulk_probe_exit(void)
++{
++	sx_xlock(&bulk_probe_lock);
++	bulk_probe_release();
++	sx_xunlock(&bulk_probe_lock);
++}
++
++/*
++ * hw.vchiq.bulk_debug.  A value other than 3 frees the probe block.  The
++ * loader tunable comes through here before bulk_probe_lock is set up, but
++ * no block exists then, and a block exists only once the lock does.
++ */
++static int
++vchiq_bulk_debug_sysctl(SYSCTL_HANDLER_ARGS)
++{
++	int err, val;
++
++	val = vchiq_bulk_debug;
++	err = sysctl_handle_int(oidp, &val, 0, req);
++	if (err != 0 || req->newptr == NULL)
++		return (err);
++	vchiq_bulk_debug = val;
++	if (val != 3 && bulk_probe.kva != NULL)
++		bulk_probe_exit();
++	return (0);
++}
++
++/*
++ * bulk_debug 3: the line that decodes the echo of the last probe transmit
++ * from the fragment buffer frag of the receive after it (NULL: it has
++ * none).  The fragment lines themselves are printed by bulk_debug_rx().
++ */
++static void
++bulk_probe_rx(PAGELIST_T *pagelist, const uint8_t *frag)
++{
++	uint8_t echo[BULK_PROBE_ECHO_MAX], known[BULK_PROBE_ECHO_MAX];
++	struct bulk_probe_decode d;
++	uint32_t entry, means;
++	size_t count;
++
++	count = bulk_probe_last.count;
++	if (count == 0)
++		return;
++	bulk_probe_last.count = 0;
++	entry = bulk_probe_last.entry;
++	means = bulk_probe_last.means;
++	if (frag == NULL || pagelist->length != count ||
++	    count > BULK_PROBE_ECHO_MAX) {
++		printf("vchiq bulk: probe entry %#x means phys %#x -> not "
++		    "decoded: %s\n", entry, means, frag == NULL ?
++		    "the receive has no fragment buffer" :
++		    pagelist->length != count ?
++		    "the receive length is not that of the transmit" :
++		    "longer than " __XSTRING(BULK_PROBE_ECHO_MAX) " bytes");
++		return;
++	}
++	bulk_probe_echo(frag, pagelist->offset, count, g_cache_line_size, echo,
++	    known);
++	bulk_probe_decode(echo, known, count, means, &d);
++	if (!d.found)
++		printf("vchiq bulk: probe entry %#x means phys %#x -> no "
++		    "address: %u bytes known, %u whole words, at most %u "
++		    "agree, first word %#x (%u of %u bytes equal the fill the "
++		    "entry means)\n", entry, means, d.known, d.words, d.agree,
++		    d.first, d.same, d.known);
++	else if (d.read >= bulk_probe_last.lo &&
++	    (vm_paddr_t)d.read + count <= bulk_probe_last.hi)
++		printf("vchiq bulk: probe entry %#x means phys %#x -> firmware "
++		    "read %#x, block page %ju offset %#x, %+jd bytes from what "
++		    "the entry means (%u of %u words agree, %u of %u bytes "
++		    "equal the fill the entry means)\n", entry, means, d.read,
++		    (uintmax_t)atop(d.read - bulk_probe_last.lo),
++		    d.read & PAGE_MASK, (intmax_t)d.read - (intmax_t)means,
++		    d.agree, d.words, d.same, d.known);
++	else
++		printf("vchiq bulk: probe entry %#x means phys %#x -> firmware "
++		    "read %#x, not in the filled range %#jx..%#jx (%u of %u "
++		    "words agree, %u of %u bytes equal the fill the entry "
++		    "means)\n", entry, means, d.read,
++		    (uintmax_t)bulk_probe_last.lo,
++		    (uintmax_t)(bulk_probe_last.hi - 1), d.agree, d.words,
++		    d.same, d.known);
++}
++
++/*
 + * The data pages of a bulk lie below VCHIQ_DMA_LOWADDR, so the low 30
 + * bits of a bus address are the ARM physical address whatever window the
 + * top two bits (hw.vchiq.bulk_alias) select.
@@ -488,6 +917,12 @@
 +		    "%s; \"bounced\" below counts those pages\n",
 +		    (uintmax_t)pmap_kextract((vm_offset_t)bi->floor_data),
 +		    bi->floor_data_uncached ? "uncached" : "cached");
++	if (bi->probe)
++		printf("vchiq bulk:   hw.vchiq.bulk_debug 3: data entries name "
++		    "the probe block phys %#jx..%#jx, not the user data; "
++		    "\"bounced\" below counts those pages\n",
++		    (uintmax_t)bulk_probe_last.lo,
++		    (uintmax_t)(bulk_probe_last.hi - 1));
 +	page = 0;
 +	for (e = 0; page < num_pages && e < BULK_DEBUG_ENTRIES; e++) {
 +		raw = pagelist->addrs[e];
@@ -636,11 +1071,8 @@
 +		    bulk_debug_floor_count);
 +		return;
 +	}
-+	head = MIN((g_cache_line_size - pagelist->offset) &
-+	    (g_cache_line_size - 1), pagelist->length);
-+	tail = head < pagelist->length ?
-+	    (pagelist->offset + pagelist->length) & (g_cache_line_size - 1) :
-+	    0;
++	bulk_frag_split(pagelist->offset, pagelist->length, g_cache_line_size,
++	    &head, &tail);
 +	bulk_debug_floor_cmp("head", frag, 0, head);
 +	bulk_debug_floor_cmp("tail", frag + g_cache_line_size,
 +	    pagelist->length - tail, tail);
@@ -671,6 +1103,9 @@
 +	/* A transmit through busdma leaves no floor block to compare. */
 +	if (bi->floor_data == NULL)
 +		bulk_debug_floor_len = 0;
++	/* Only a probe transmit is decoded by the receive after it. */
++	if (!bi->probe)
++		bulk_probe_last.count = 0;
 +}
 +
 +/*
@@ -786,7 +1221,8 @@
 + * of the first data page right away and BULK_DEBUG_WAIT_US later (a late
 + * write), then the scan for the transmitted bytes (a write elsewhere),
 + * and the fragment buffer, poisoned before the receive (a partial line).
-+ * Test only: it busy-waits and reads the low GiB.
++ * After a bulk_debug 3 transmit, the echo it holds is decoded
++ * (bulk_probe_rx()).  Test only: it busy-waits and reads the low GiB.
 + */
 +static void
 +bulk_debug_rx(BULKINFO_T *bi, vm_page_t *pages)
@@ -807,6 +1243,7 @@
 +	DELAY(BULK_DEBUG_WAIT_US);
 +	bulk_debug_dump("200 ms later", pa, n, bounced);
 +	bulk_debug_scan(trunc_page(pa), pagelist->offset);
++	frag = NULL;
 +	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
 +		frag = (const uint8_t *)g_fragments_base +
 +		    (pagelist->type - PAGELIST_READ_WITH_FRAGMENTS) *
@@ -815,12 +1252,13 @@
 +		bulk_debug_frag_line("tail", frag + g_cache_line_size);
 +		bulk_debug_floor_rx(pagelist, frag);
 +	}
++	bulk_probe_rx(pagelist, frag);
 +}
 +
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1009,17 @@
+@@ -301,11 +1446,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -840,7 +1278,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +1031,17 @@
+@@ -317,8 +1468,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -859,7 +1297,7 @@
  }
  
  void
-@@ -388,57 +1111,142 @@
+@@ -388,57 +1548,143 @@
   * Local functions
   */
  
@@ -992,6 +1430,7 @@
 +	bi->pagelist_bus = 0;
 +	bi->floor_data = NULL;
 +	bi->floor_pagelist_size = 0;
++	bi->probe = false;
  	bi->buf = buf;
  	bi->size = count;
  
@@ -1032,7 +1471,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +1257,89 @@
+@@ -449,72 +1695,99 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -1098,7 +1537,16 @@
 -	pagelist->length = count;
 -	pagelist->type = type;
 -	pagelist->offset = offset;
--
++	/* bulk_debug 3: a transmit names the probe block, see above. */
++	if (type == PAGELIST_WRITE && vchiq_bulk_debug == 3) {
++		err = bulk_probe_data(bi, pagelist, num_pages, offset, count);
++		if (err != 0) {
++			err = -err;
++			goto failed_map;
++		}
++		goto have_data;
++	}
+ 
 -	/* Group the pages into runs of contiguous pages */
 +	if (floor != 0) {
 +		err = bulk_floor_data(bi, floor, pagelist, pages, num_pages,
@@ -1162,7 +1610,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +1349,8 @@
+@@ -524,8 +1797,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -1173,7 +1621,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +1361,61 @@
+@@ -536,25 +1809,65 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -1206,19 +1654,21 @@
 +	 * Otherwise the bytes the firmware does not write (past a short
 +	 * transfer, or the fragments) would be replaced by stale bounce
 +	 * page contents.  The floor block is written to RAM and dropped
-+	 * from the cache instead; its pagelist is uncached.
++	 * from the cache instead; its pagelist is uncached.  The probe
++	 * block is uncached and was filled when it was taken.
 +	 */
-+	if (bi->floor_data != NULL) {
++	if (bi->floor_data != NULL)
 +		cpu_dcache_wbinv_range(bi->floor_data, bi->floor_data_size);
-+		wmb();
-+	} else {
++	else if (!bi->probe)
 +		bus_dmamap_sync(g_data_dma_tag, bi->data_dma_map,
 +		    type == PAGELIST_READ ?
 +		    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE :
 +		    BUS_DMASYNC_PREWRITE);
++	if (bi->floor_pagelist_size != 0)
++		wmb();
++	else
 +		bus_dmamap_sync(bi->pagelist_dma_tag, bi->pagelist_dma_map,
 +		    BUS_DMASYNC_PREWRITE);
-+	}
  
  	bi->pagelist = pagelist;
  
@@ -1227,6 +1677,8 @@
 +failed_data_load:
 +	if (bi->floor_data != NULL) {
 +		kmem_free(bi->floor_data, bi->floor_data_size);
++	} else if (bi->probe) {
++		bulk_probe_done(bi);
 +	} else {
 +		bus_dmamap_unload(g_data_dma_tag, bi->data_dma_map);
 +		bus_dmamap_destroy(g_data_dma_tag, bi->data_dma_map);
@@ -1245,7 +1697,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +1440,32 @@
+@@ -579,6 +1892,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -1266,6 +1718,8 @@
 +	 */
 +	if (bi->floor_data != NULL) {
 +		bulk_floor_done(bi, pagelist, pages);
++	} else if (bi->probe) {
++		bulk_probe_done(bi);
 +	} else {
 +		bus_dmamap_sync(g_data_dma_tag, bi->data_dma_map,
 +		    pagelist->type == PAGELIST_WRITE ?
@@ -1278,7 +1732,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +1489,12 @@
+@@ -602,7 +1943,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -1292,7 +1746,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +1507,24 @@
+@@ -615,16 +1961,24 @@
  		up(&g_free_fragments_sema);
  	}
  

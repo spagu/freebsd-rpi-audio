@@ -18,6 +18,7 @@ test:
 	sh tests/boot-check-test.sh
 	sh tests/bulk-test-test.sh
 	sh tests/bulk-test-script-test.sh
+	sh tests/bulk-probe-test.sh
 	sh tests/sysctl-docs-test.sh
 
 all install deinstall clean:

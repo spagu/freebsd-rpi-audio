@@ -50,7 +50,9 @@ transport, and creates the device node
 .Pa /dev/vchiq .
 The device node is owned by root, group wheel, mode 0600.
 .Pp
-The driver has three sysctl variables, all also loader tunables:
+The driver has the following sysctl variables; all but
+.Va hw.vchiq.firmware_memory
+are also loader tunables:
 .Bl -tag -width indent
 .It Va hw.vchiq.bulk_debug
 Default 0.
@@ -88,6 +90,36 @@ data before the data are copied in, in a line
 and the receive that follows, when it has the same length, prints after
 each fragment line with changed bytes how many of those bytes equal the old
 contents of the block and how many the data copied into it.
+When set to 3 (test only), the driver does all that 2 does, and every
+transmit names the probe block described under
+.Va hw.vchiq.bulk_probe_floor
+in its page entries in place of its data, which are not sent.
+The first time a transmit needs the block the driver takes it, fills it so
+that every 32-bit word holds its own physical address, and prints
+.Dq probe block phys A..B (N pages), every word holds its own physical address .
+The block stays until
+.Va hw.vchiq.bulk_debug
+is set to another value and no transmit still uses it; the driver then
+prints
+.Dq probe block phys A freed .
+The receive that follows a probe transmit prints, after its fragment lines,
+one line that decodes the echo:
+.Dq probe entry E means phys M -> firmware read R, block page P offset O, D bytes from what the entry means (W of N words agree, K of L bytes equal the fill the entry means) ,
+or
+.Dq ... -> firmware read R, not in the filled range A..B (...)
+when the address lies outside the block, or
+.Dq ... -> no address: L bytes known, N whole words, at most W agree, first word X (...)
+when no two words of the echo give the same address.
+E is the first page entry as sent, M the physical address of the first
+byte it names, R the address the echo says the firmware read the first
+byte from: every 4 echo bytes that form a whole word of the fill give it as
+that word less their index.
+The line reads only the fragment buffer, so it needs a receive of at most
+128 bytes with partial cache lines and the length of the transmit; any other
+receive prints
+.Dq ... -> not decoded
+with the reason.
+The receive itself takes the path of 2.
 The lines start with
 .Dq vchiq bulk:
 and go to the console and
@@ -159,6 +191,54 @@ The line a bulk prints for its block says
 .Dq mapped cached
 or
 .Dq mapped uncached .
+.It Va hw.vchiq.bulk_probe_floor
+Test only.
+Default 0x4000000 (64 MiB).
+The lowest physical address of the probe block of
+.Va hw.vchiq.bulk_debug
+3: one contiguous block of pages at or above it and below
+.Va hw.vchiq.bulk_lowaddr ,
+mapped uncached.
+It is read when the block is taken, so a new value takes effect after
+.Va hw.vchiq.bulk_debug
+has left 3 and come back.
+A block that does not lie between 0x1000000 (16 MiB) and
+.Va hw.vchiq.bulk_lowaddr
+refuses the transmit with
+.Er EIO
+and the line
+.Dq probe block floor F size S does not fit ... ,
+and a range with no free block of the size refuses it with the line
+.Dq no probe block of S bytes between F and L .
+The driver does not wait for memory: it makes one reclaim pass and tries
+again at the next transmit.
+.It Va hw.vchiq.bulk_probe_size
+Test only.
+Default 0x4000000 (64 MiB), from 0x100000 (1 MiB) to 0x10000000
+(256 MiB), rounded up to a page.
+The size of the probe block; read with
+.Va hw.vchiq.bulk_probe_floor .
+.It Va hw.vchiq.bulk_probe_page
+Test only.
+Default 0.
+The index in the probe block of the page the first page entry of a probe
+transmit names; the other pages of the transfer follow it in the block.
+It is read for every transmit.
+.It Va hw.vchiq.bulk_probe_count
+Test only.
+Default \-1, which writes in the low 12 bits of the first page entry the
+number of pages of the transfer that follow it, as the normal path does.
+A value from 0 to 4095 is written there as it is; the entry then names that
+many more pages, and the pages of the transfer it does not cover follow in
+entries of the normal form.
+It is read for every transmit.
+A transmit whose entries would name a page outside the probe block, or a
+value outside \-1 to 4095, is refused with
+.Er EIO
+and the line
+.Dq probe page P count C for N pages does not fit the B pages of the block .
+The top two bits of the entries come from
+.Va hw.vchiq.bulk_alias .
 .It Va hw.vchiq.firmware_memory
 Read-only.
 The memory split the firmware reports, asked through the mailbox property
@@ -188,9 +268,13 @@ Removing it takes a reboot.
 .Va hw.vchiq.bulk_debug ,
 .Va hw.vchiq.bulk_alias ,
 .Va hw.vchiq.bulk_lowaddr ,
-.Va hw.vchiq.bulk_floor
+.Va hw.vchiq.bulk_floor ,
+.Va hw.vchiq.bulk_floor_uncached ,
+.Va hw.vchiq.bulk_probe_floor ,
+.Va hw.vchiq.bulk_probe_size ,
+.Va hw.vchiq.bulk_probe_page
 and
-.Va hw.vchiq.bulk_floor_uncached
+.Va hw.vchiq.bulk_probe_count
 (see above).
 .Sh FILES
 .Bl -tag -width ".Pa /boot/modules/vchiq.ko" -compact
