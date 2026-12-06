@@ -79,6 +79,15 @@ A receive with partial cache lines also has its fragment buffer filled with
 the byte 0xa5 when it is queued, and prints for the head and the tail line
 how many bytes are no longer 0xa5 and all 64 bytes of the line: the bytes
 the firmware wrote for the partial lines.
+With
+.Va hw.vchiq.bulk_floor
+set, the data block of a bulk is then taken as it is, not zeroed.
+A transmit prints the first 64 bytes the block holds at the place of the
+data before the data are copied in, in a line
+.Dq tx floor block phys ... held before the copy ,
+and the receive that follows, when it has the same length, prints after
+each fragment line with changed bytes how many of those bytes equal the old
+contents of the block and how many the data copied into it.
 The lines start with
 .Dq vchiq bulk:
 and go to the console and
@@ -136,6 +145,28 @@ set, each other bulk prints a line with the physical address of the block,
 and the
 .Dq bounced
 count of its page entries counts the pages of the block.
+.It Va hw.vchiq.bulk_floor_uncached
+Test only.
+Default 0.
+When not 0, the data block of
+.Va hw.vchiq.bulk_floor
+is mapped uncached, as its pagelist always is, so the driver reads and
+writes the block in RAM and not in the data cache.
+It is read for every bulk and has no effect while
+.Va hw.vchiq.bulk_floor
+is 0.
+The line a bulk prints for its block says
+.Dq mapped cached
+or
+.Dq mapped uncached .
+.It Va hw.vchiq.firmware_memory
+Read-only.
+The memory split the firmware reports, asked through the mailbox property
+channel on every read:
+.Dq "arm base B size S, vc base B size S" ,
+the physical range of the ARM and the range of the VideoCore.
+The read fails with the error of the mailbox call when the firmware does
+not answer.
 .El
 .Ss Unloading
 .Nm
@@ -156,9 +187,10 @@ Removing it takes a reboot.
 .Sh LOADER TUNABLES
 .Va hw.vchiq.bulk_debug ,
 .Va hw.vchiq.bulk_alias ,
-.Va hw.vchiq.bulk_lowaddr
-and
+.Va hw.vchiq.bulk_lowaddr ,
 .Va hw.vchiq.bulk_floor
+and
+.Va hw.vchiq.bulk_floor_uncached
 (see above).
 .Sh FILES
 .Bl -tag -width ".Pa /boot/modules/vchiq.ko" -compact

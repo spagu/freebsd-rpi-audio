@@ -34,7 +34,7 @@
  
  #include <vm/vm.h>
  #include <vm/pmap.h>
-@@ -45,6 +47,7 @@
+@@ -45,18 +47,46 @@
  #include <vm/vm_page.h>
  #include <vm/vm_pager.h>
  #include <vm/vm_param.h>
@@ -42,7 +42,9 @@
  
  #include <machine/bus.h>
  #include <machine/cpu.h>
-@@ -53,10 +56,34 @@
+ #include <arm/broadcom/bcm2835/bcm2835_mbox.h>
++#include <arm/broadcom/bcm2835/bcm2835_mbox_prop.h>
+ #include <arm/broadcom/bcm2835/bcm2835_vcbus.h>
  
  MALLOC_DEFINE(M_VCPAGELIST, "vcpagelist", "VideoCore pagelist memory");
  
@@ -50,7 +52,9 @@
 + * hw.vchiq.bulk_debug: when set, every bulk prints what the VideoCore is
 + * about to receive (see bulk_debug_print()) and how it ended (see
 + * bulk_debug_done()).  At 2 a receive is also checked before its pages
-+ * are synced (see bulk_debug_rx()).  Off by default.
++ * are synced (see bulk_debug_rx()), and the hw.vchiq.bulk_floor block of
++ * a transmit is taken as it is, its old contents kept for the receive that
++ * follows (see bulk_debug_floor_old()).  Off by default.
 + */
 +static SYSCTL_NODE(_hw, OID_AUTO, vchiq, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
 +    "VCHIQ");
@@ -78,7 +82,7 @@
  
  #include "vchiq_arm.h"
  #include "vchiq_2835.h"
-@@ -71,6 +98,40 @@
+@@ -71,6 +101,99 @@
   */
  #define VCHIQ_DMA_LOWADDR	0x3fffffff
  
@@ -111,6 +115,65 @@
 +    "Test only: lowest physical address of bulk data and pagelists (0 off)");
 +
 +/*
++ * hw.vchiq.bulk_floor_uncached: test only.  When not 0, the data block of
++ * hw.vchiq.bulk_floor is mapped uncached, as its pagelist always is, so
++ * what the driver writes cannot stay in the data cache.  An echo that
++ * passes only with it means the cache maintenance of the cached block
++ * does not reach the RAM the firmware reads.  Read for each bulk.
++ */
++static int vchiq_bulk_floor_uncached;
++SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_floor_uncached, CTLFLAG_RWTUN,
++    &vchiq_bulk_floor_uncached, 0,
++    "Test only: map the hw.vchiq.bulk_floor data block uncached");
++
++/*
++ * hw.vchiq.firmware_memory: the memory split as the firmware reports it,
++ * read through the mailbox property channel on every read of the sysctl.
++ * The two tags are not in bcm2835_mbox_prop.h; their numbers and the
++ * base and size words of the answer are those of the vendor's
++ * description of the property interface.
++ */
++#define	VCHIQ_MBOX_TAG_GET_ARM_MEMORY	0x00010005
++#define	VCHIQ_MBOX_TAG_GET_VC_MEMORY	0x00010006
++
++struct vchiq_msg_memory {
++	struct bcm2835_mbox_hdr hdr;
++	struct {
++		struct bcm2835_mbox_tag_hdr tag_hdr;
++		uint32_t base;
++		uint32_t size;
++	} range[2];			/* ARM, VideoCore */
++	uint32_t end_tag;
++};
++
++static int
++vchiq_firmware_memory_sysctl(SYSCTL_HANDLER_ARGS)
++{
++	struct vchiq_msg_memory msg;
++	char buf[96];
++	int err, i;
++
++	memset(&msg, 0, sizeof(msg));
++	msg.hdr.buf_size = sizeof(msg);
++	msg.hdr.code = BCM2835_MBOX_CODE_REQ;
++	msg.range[0].tag_hdr.tag = VCHIQ_MBOX_TAG_GET_ARM_MEMORY;
++	msg.range[1].tag_hdr.tag = VCHIQ_MBOX_TAG_GET_VC_MEMORY;
++	for (i = 0; i < 2; i++)
++		msg.range[i].tag_hdr.val_buf_size = 2 * sizeof(uint32_t);
++	/* The call fails unless the firmware answered both tags. */
++	err = bcm2835_mbox_property(&msg, sizeof(msg));
++	if (err != 0)
++		return (err);
++	snprintf(buf, sizeof(buf), "arm base %#x size %#x, vc base %#x size %#x",
++	    msg.range[0].base, msg.range[0].size, msg.range[1].base,
++	    msg.range[1].size);
++	return (sysctl_handle_string(oidp, buf, sizeof(buf), req));
++}
++SYSCTL_PROC(_hw_vchiq, OID_AUTO, firmware_memory, CTLFLAG_RD |
++    CTLTYPE_STRING | CTLFLAG_MPSAFE, NULL, 0, vchiq_firmware_memory_sysctl,
++    "A", "Memory split the firmware reports (ARM and VideoCore ranges)");
++
++/*
 + * The largest bulk transfer.  It sizes the segment and sync lists of
 + * every bulk DMA map, which busdma allocates when the map is created.
 + */
@@ -119,7 +182,7 @@
  /* The data cache line of the ARM cores; the device tree may override it. */
  #if defined(__aarch64__)
  int g_cache_line_size = 64;
-@@ -95,6 +156,12 @@
+@@ -95,6 +218,12 @@
  /* BSD DMA */
  bus_dma_tag_t bcm_slots_dma_tag;
  bus_dmamap_t bcm_slots_dma_map;
@@ -132,7 +195,7 @@
  
  static char *g_fragments_base;
  static char *g_free_fragments;
-@@ -102,10 +169,21 @@
+@@ -102,10 +231,22 @@
  
  static DEFINE_SEMAPHORE(g_free_fragments_mutex);
  
@@ -151,10 +214,11 @@
 +	char		*floor_data;
 +	vm_size_t	floor_data_size;
 +	vm_size_t	floor_pagelist_size;	/* 0: pagelist from busdma */
++	bool		floor_data_uncached;
  	void		*buf;
  	size_t		size;
  } BULKINFO_T;
-@@ -117,6 +195,29 @@
+@@ -117,6 +258,29 @@
  static void
  free_pagelist(BULKINFO_T *bi, int actual);
  
@@ -184,7 +248,7 @@
  static void
  vchiq_dmamap_cb(void *arg, bus_dma_segment_t *segs, int nseg, int err)
  {
-@@ -211,6 +312,30 @@
+@@ -211,6 +375,30 @@
  	*(char **)&g_fragments_base[i*g_fragment_size] = NULL;
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
@@ -215,7 +279,7 @@
  	if (vchiq_init_state(state, vchiq_slot_zero, 0/*slave*/) !=
  		VCHIQ_SUCCESS) {
  		err = -EINVAL;
-@@ -228,6 +353,8 @@
+@@ -228,6 +416,8 @@
     return 0;
  
  failed_vchiq_init:
@@ -224,7 +288,7 @@
  failed_init_slots:
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  failed_load:
-@@ -242,6 +369,7 @@
+@@ -242,6 +432,7 @@
  vchiq_platform_exit(VCHIQ_STATE_T *state)
  {
  
@@ -232,7 +296,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +413,397 @@
+@@ -285,6 +476,523 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -276,17 +340,19 @@
 +
 +/*
 + * Takes size bytes of contiguous pages between floor and the lowaddr of
-+ * the data tag.  Returns NULL when the range has no such block.
++ * the data tag, zeroed unless zero is false.  Returns NULL when the range
++ * has no such block.
 + */
 +static void *
-+bulk_floor_alloc(vm_size_t size, vm_paddr_t floor, vm_memattr_t attr)
++bulk_floor_alloc(vm_size_t size, vm_paddr_t floor, vm_memattr_t attr,
++    bool zero)
 +{
 +	/*
 +	 * M_NOWAIT: one reclaim pass, then NULL.  With M_WAITOK the call
 +	 * retries for as long as free pages are above the minimum, so a
 +	 * fragmented range would keep the thread in the kernel for good.
 +	 */
-+	return (kmem_alloc_contig(size, M_NOWAIT | M_ZERO, floor,
++	return (kmem_alloc_contig(size, M_NOWAIT | (zero ? M_ZERO : 0), floor,
 +	    vchiq_bulk_lowaddr, PAGE_SIZE, 0, attr));
 +}
 +
@@ -311,28 +377,46 @@
 +	}
 +}
 +
++static void
++bulk_debug_floor_old(const char *kva, size_t count, vm_paddr_t pa);
++static void
++bulk_debug_floor_new(const char *kva, size_t count);
++
 +/*
 + * hw.vchiq.bulk_floor: the data of a bulk in pages above floor, in place
 + * of the busdma map.  One contiguous block with the page offset of the
 + * user buffer, so the pagelist header and the fragments are those of the
 + * normal path.  It gets the user data for a receive as well, because the
-+ * whole block is copied back when the bulk ends.
++ * whole block is copied back when the bulk ends.  With
++ * hw.vchiq.bulk_floor_uncached the block is mapped uncached.  Under
++ * bulk_debug 2 the block is not zeroed, and for a transmit what it held
++ * and what was copied into it are kept for bulk_debug_rx(); only the
++ * bytes of the transfer are ever copied back to the user.
 + */
 +static int
 +bulk_floor_data(BULKINFO_T *bi, vm_paddr_t floor, PAGELIST_T *pagelist,
 +    vm_page_t *pages, unsigned int num_pages, vm_offset_t offset,
-+    size_t count)
++    size_t count, unsigned short type)
 +{
 +	vm_paddr_t pa;
 +	unsigned int e, i, n;
++	bool debug, uncached;
 +
++	debug = vchiq_bulk_debug >= 2;
++	uncached = vchiq_bulk_floor_uncached != 0;
 +	bi->floor_data = bulk_floor_alloc(ptoa(num_pages), floor,
-+	    VM_MEMATTR_DEFAULT);
++	    uncached ? VM_MEMATTR_UNCACHEABLE : VM_MEMATTR_DEFAULT, !debug);
 +	if (bi->floor_data == NULL)
 +		return (ENOMEM);
 +	bi->floor_data_size = ptoa(num_pages);
-+	bulk_floor_copy(pages, offset, bi->floor_data + offset, count, false);
++	bi->floor_data_uncached = uncached;
 +	pa = pmap_kextract((vm_offset_t)bi->floor_data);
++	if (debug && type == PAGELIST_WRITE)
++		bulk_debug_floor_old(bi->floor_data + offset, count,
++		    pa + offset);
++	bulk_floor_copy(pages, offset, bi->floor_data + offset, count, false);
++	if (debug && type == PAGELIST_WRITE)
++		bulk_debug_floor_new(bi->floor_data + offset, count);
 +	/* One entry stands for at most PAGE_SIZE contiguous pages. */
 +	for (e = 0, i = 0; i < num_pages; e++, i += n) {
 +		n = MIN(num_pages - i, PAGE_SIZE);
@@ -400,9 +484,10 @@
 +	    (unsigned int)bi->pagelist_bus, bi->size);
 +	if (bi->floor_data != NULL)
 +		printf("vchiq bulk:   hw.vchiq.bulk_floor: pagelist and data "
-+		    "in pages taken above the floor, data phys %#jx; "
-+		    "\"bounced\" below counts those pages\n",
-+		    (uintmax_t)pmap_kextract((vm_offset_t)bi->floor_data));
++		    "in pages taken above the floor, data phys %#jx mapped "
++		    "%s; \"bounced\" below counts those pages\n",
++		    (uintmax_t)pmap_kextract((vm_offset_t)bi->floor_data),
++		    bi->floor_data_uncached ? "uncached" : "cached");
 +	page = 0;
 +	for (e = 0; page < num_pages && e < BULK_DEBUG_ENTRIES; e++) {
 +		raw = pagelist->addrs[e];
@@ -460,6 +545,107 @@
 +static vm_paddr_t bulk_debug_tx_pa;
 +static vm_paddr_t bulk_debug_tx_user;
 +
++/*
++ * The first bytes of the hw.vchiq.bulk_floor block of the last transmit:
++ * what the block held when it was taken, and the data copied into it.
++ * floor_len is 0 when the last transmit had no such block; floor_count is
++ * the length of that transmit.
++ */
++#define	BULK_DEBUG_FLOOR_BYTES	64
++static uint8_t bulk_debug_floor_was[BULK_DEBUG_FLOOR_BYTES];
++static uint8_t bulk_debug_floor_data[BULK_DEBUG_FLOOR_BYTES];
++static unsigned int bulk_debug_floor_len;
++static size_t bulk_debug_floor_count;
++
++static void
++bulk_debug_bytes(const uint8_t *p, unsigned int n)
++{
++	unsigned int i;
++
++	for (i = 0; i < n; i++)
++		printf(" %02x", p[i]);
++	printf("\n");
++}
++
++/*
++ * Keep and print what the floor block of a transmit holds at the place of
++ * the data, before the data are copied in.  The block is not zeroed under
++ * bulk_debug 2, so these are the bytes RAM held there.  pa is the physical
++ * address of kva.
++ */
++static void
++bulk_debug_floor_old(const char *kva, size_t count, vm_paddr_t pa)
++{
++	bulk_debug_floor_len = MIN(count, BULK_DEBUG_FLOOR_BYTES);
++	bulk_debug_floor_count = count;
++	memcpy(bulk_debug_floor_was, kva, bulk_debug_floor_len);
++	printf("vchiq bulk: tx floor block phys %#jx held before the copy:",
++	    (uintmax_t)pa);
++	bulk_debug_bytes(bulk_debug_floor_was, bulk_debug_floor_len);
++}
++
++/* Keep the data just copied into the floor block of a transmit. */
++static void
++bulk_debug_floor_new(const char *kva, size_t count)
++{
++	memcpy(bulk_debug_floor_data, kva,
++	    MIN(count, BULK_DEBUG_FLOOR_BYTES));
++}
++
++/*
++ * Compare n bytes a receive's fragment line holds, which are the bytes of
++ * the echo from index at, with the two images of the last transmit's floor
++ * block.  Bytes past the kept ones are not compared.
++ */
++static void
++bulk_debug_floor_cmp(const char *which, const uint8_t *frag, size_t at,
++    unsigned int n)
++{
++	unsigned int data, i, was;
++
++	if (n == 0 || at + n > bulk_debug_floor_len)
++		return;
++	data = was = 0;
++	for (i = 0; i < n; i++) {
++		if (frag[i] == bulk_debug_floor_was[at + i])
++			was++;
++		if (frag[i] == bulk_debug_floor_data[at + i])
++			data++;
++	}
++	printf("vchiq bulk: rx fragments %s: %u of %u bytes equal what the "
++	    "transmit block held before the copy, %u of %u the data copied "
++	    "into it\n", which, was, n, data, n);
++}
++
++/*
++ * The fragment lines of a receive against the floor block of the transmit
++ * before it, when that transmit had one and the same length (the echo).
++ * The head line starts with the first byte of the echo, the tail line
++ * with the byte that begins the last, partial cache line.
++ */
++static void
++bulk_debug_floor_rx(PAGELIST_T *pagelist, const uint8_t *frag)
++{
++	unsigned int head, tail;
++
++	if (bulk_debug_floor_len == 0)
++		return;
++	if (pagelist->length != bulk_debug_floor_count) {
++		printf("vchiq bulk: rx fragments not compared with the "
++		    "transmit block: lengths %u and %zu\n", pagelist->length,
++		    bulk_debug_floor_count);
++		return;
++	}
++	head = MIN((g_cache_line_size - pagelist->offset) &
++	    (g_cache_line_size - 1), pagelist->length);
++	tail = head < pagelist->length ?
++	    (pagelist->offset + pagelist->length) & (g_cache_line_size - 1) :
++	    0;
++	bulk_debug_floor_cmp("head", frag, 0, head);
++	bulk_debug_floor_cmp("tail", frag + g_cache_line_size,
++	    pagelist->length - tail, tail);
++}
++
 +/* The bytes the first data page holds at pa, with its head offset. */
 +static unsigned int
 +bulk_debug_head(PAGELIST_T *pagelist, vm_paddr_t *pa)
@@ -482,6 +668,9 @@
 +	    PAGE_SIZE)[0]);
 +	memcpy(bulk_debug_tx_head, (void *)PHYS_TO_DMAP(pa),
 +	    bulk_debug_tx_len);
++	/* A transmit through busdma leaves no floor block to compare. */
++	if (bi->floor_data == NULL)
++		bulk_debug_floor_len = 0;
 +}
 +
 +/*
@@ -624,13 +813,14 @@
 +		    g_fragment_size;
 +		bulk_debug_frag_line("head", frag);
 +		bulk_debug_frag_line("tail", frag + g_cache_line_size);
++		bulk_debug_floor_rx(pagelist, frag);
 +	}
 +}
 +
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +820,17 @@
+@@ -301,11 +1009,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -650,7 +840,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +842,17 @@
+@@ -317,8 +1031,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -669,7 +859,7 @@
  }
  
  void
-@@ -388,57 +922,142 @@
+@@ -388,57 +1111,142 @@
   * Local functions
   */
  
@@ -827,7 +1017,7 @@
 +	floor = bulk_floor();
 +	if (floor != 0) {
 +		pagelist = bulk_floor_alloc(pagelist_size, floor,
-+		    VM_MEMATTR_UNCACHEABLE);
++		    VM_MEMATTR_UNCACHEABLE, true);
 +		if (pagelist == NULL) {
 +			vchiq_log_error(vchiq_core_log_level,
 +			    "no pagelist memory above hw.vchiq.bulk_floor");
@@ -842,7 +1032,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +1068,89 @@
+@@ -449,72 +1257,89 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -912,7 +1102,7 @@
 -	/* Group the pages into runs of contiguous pages */
 +	if (floor != 0) {
 +		err = bulk_floor_data(bi, floor, pagelist, pages, num_pages,
-+		    offset, count);
++		    offset, count, type);
 +		if (err != 0) {
 +			vchiq_log_error(vchiq_core_log_level,
 +			    "no bulk data memory above hw.vchiq.bulk_floor");
@@ -972,7 +1162,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +1160,8 @@
+@@ -524,8 +1349,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -983,7 +1173,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +1172,61 @@
+@@ -536,25 +1361,61 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -1055,7 +1245,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +1251,32 @@
+@@ -579,6 +1440,32 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -1088,7 +1278,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +1300,12 @@
+@@ -602,7 +1489,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -1102,7 +1292,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +1318,24 @@
+@@ -615,16 +1507,24 @@
  		up(&g_free_fragments_sema);
  	}
  
