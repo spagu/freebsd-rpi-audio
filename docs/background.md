@@ -328,6 +328,41 @@ What follows.
 3. What remains **[R]**: for a data page entry the firmware reads memory other than the RAM at the physical address in the entry's low 30 bits, although it reads the pagelist itself at the address the message carries (type, length and fragment buffer are right in 48 of 48 bulks). What it reads there depended on the entry in the runs of the section above (a `0xdeadbeef` fill for `0x7f2e000`, a symbol name for `0x1c001000`) and is `00` for the pages of these runs. How the firmware of this board decodes a data page entry is **[U]**.
 4. Check for that, by measurement: fill a large range of free pages, each with its own physical address in every 32-bit word, send a 61-byte transmit whose entry points into the range, and read the address the echo returns in the fragment lines. Entries of several values (low and high pages, the count bits zero and non-zero) give the mapping from entry to the page read.
 
+### The entry probe (`hw.vchiq.bulk_debug` 3)
+
+The instrument for point 4 above **[R]** (`patches/0004`, `vchiq_2835_arm.c`):
+- The first transmit under `bulk_debug` 3 takes one contiguous block (`kmem_alloc_contig`, `M_NOWAIT`) of `hw.vchiq.bulk_probe_size` bytes between `hw.vchiq.bulk_probe_floor` and `hw.vchiq.bulk_lowaddr`, maps it uncached and writes into every 32-bit word that word's own physical address. The allocator chooses the place, so the line `probe block phys A..B` is the only source of the address. Without a block the transmit is refused with `EIO` and a console line.
+- Every transmit then carries page entries into that block in place of its data, with the offset of the user buffer: `hw.vchiq.bulk_probe_page` is the page of the block the first entry names, `hw.vchiq.bulk_probe_count` the low 12 bits of that entry (-1: the number of following pages, as the normal path writes it), `hw.vchiq.bulk_alias` the top two bits. An entry that would name a page outside the block is refused. The firmware only reads through these entries; receives take the `bulk_debug` 2 path unchanged.
+- After the fragment lines of the receive that follows, one line gives the entry, the address it means and the address the firmware read: the echo is rebuilt from the head and tail lines, each group of four bytes is read as a little-endian word, and the address most words agree on is taken (`firmware read X ... +N bytes from what the entry means`, `not in the filled range`, or `no address` when there is no whole word, as in a 1-byte transfer).
+- Any other value of `bulk_debug` frees the block once no transmit uses it. A new floor or size counts only for a new block (`bulk_debug` 2, then 3).
+- The decode, the fill and the entry building are host-tested from the text of the patch (`tests/bulk-probe-test.sh`, 40 of 40) **[M]**.
+
+Zero 2 W, control, `vchiq.ko` SHA-256 `4f6b1fdc...0c4c0` built on the board with `-Werror`, `bcm2835_audio.ko` not loaded, default `bulk_lowaddr`, `bulk-test -m run -p quick -M 61 -t 30 -v` **[M]**:
+
+- Before the probe: `bulk-test.sh -p quick run` 40 of 40 with `bulk_debug` 0, the `-M 61` profile 8 of 8 with `bulk_debug` 0 and 8 of 8 with 2.
+- A 64 MiB block could not be taken: the 8 transmits of the first run and 96 more in 12 warm-up runs were all refused with `no probe block of 0x4000000 bytes` (0 of 104), the firmware unaffected; the largest free blocks were 1 MiB. With `bulk_probe_size` `0x1000000` the block was taken, in the first try by the fourth transmit (three refused before it), and lay at `0xd000000` or `0x6000000`. So a run needs a warm-up until the `probe block phys` line appears.
+- Eleven runs with a 16 MiB block, each 0 of 8 cases in the client (the echo is the fill, as intended) and 8 of 8 decode lines:
+
+| run | entry of the first case | 61-byte cases: address read equals the address meant | 1-byte cases: byte equals the fill |
+|---|---|---|---|
+| page 0, count -1 | `0xc6000000` | 4 of 4 | 4 of 4 |
+| page 100 | `0xcd064000` | 4 of 4 | 4 of 4 |
+| count 0 | `0xc6000000` | 4 of 4 | 4 of 4 |
+| count 1 | `0xcd000001` | 4 of 4 | 4 of 4 |
+| count 7 | `0xc6000007` | 4 of 4 | 4 of 4 |
+| count 255 | `0xcd0000ff` | 4 of 4 | 4 of 4 |
+| count 4095 | `0xc6000fff` | 4 of 4 | 4 of 4 |
+| alias 0 | `0x0d000000` | 4 of 4 | 4 of 4 |
+| alias 1 | `0x46000000` | 4 of 4 | 4 of 4 |
+| alias 2 | `0x8d000000` | 4 of 4 | 4 of 4 |
+| alias 3 | `0xcd000000` | 4 of 4 | 4 of 4 |
+
+- In every 61-byte case all words agree (15 of 15, or 14 of 14 at offset 4093) and 61 of 61 bytes equal the fill at the address meant, at the offsets 0, 3, 63 and 4093. The 61 bytes at offset 4093 cross into the second page; with count -1 the entry ends in `001`, with count 0 the second page has its own entry, and both read the same.
+- So the firmware of this board reads the low 30 bits of an entry as the address, whatever the top two bits and whatever the count in the low 12 bits, also a count far beyond the pages of the transfer. No `mbox0` line, and `dev.cpu.0.freq` answered after every run.
+- `bulk_debug` 0 afterwards printed `probe block phys 0xd000000 freed`; quick run 40 of 40, script 4 of 4; wired pages 4502 above the start while the block was held (4096 of them the block) and 424 above it after the last run; `VCHI` 3 and `vcpagelist` 0 in use before and after. Where the 424 pages went is **[U]** (check: `memsnap.sh` around one probe run).
+
+The Pi 4 with this build is **[U]** (check: the same runs after `kenv hw.vchiq.bulk_lowaddr=0x2fffffff`, `-M 61` only, the block taken soon after boot; steps from the least to the most unusual entry: page 0, the middle and the top page of the block, count 0, counts 1, 7, 255 and 4095, the block at other floors, the top two bits last).
+
 ## Known faults in the patched code
 
 Read in the sources after 0001 to 0004 **[R]**; none of them affects playback on the Pi 4 so far.
