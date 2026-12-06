@@ -1,5 +1,5 @@
 .\" Manual page for the vchiq module built by this repository.
-.Dd December 5, 2026
+.Dd December 6, 2026
 .Dt VCHIQ 4
 .Os
 .Sh NAME
@@ -77,8 +77,8 @@ page, the transmit page or the transmit user page when it is one of them.
 The scan reads the whole RAM and takes seconds per receive.
 A receive with partial cache lines also has its fragment buffer filled with
 the byte 0xa5 when it is queued, and prints for the head and the tail line
-how many bytes are no longer 0xa5 and the first 16 bytes: the bytes the
-firmware wrote for the partial lines.
+how many bytes are no longer 0xa5 and all 64 bytes of the line: the bytes
+the firmware wrote for the partial lines.
 The lines start with
 .Dq vchiq bulk:
 and go to the console and
@@ -106,6 +106,36 @@ When it differs from the default the driver prints
 .Dq vchiq: bulk data lowaddr
 once at attach.
 It changes the bulk data only, not the pagelists or the slots.
+.It Va hw.vchiq.bulk_floor
+Test only.
+Default 0, which keeps the normal path.
+Any other value is a physical address: the driver then takes, for every
+bulk, one contiguous block of pages at or above it and below
+.Va hw.vchiq.bulk_lowaddr ,
+copies the data of the bulk into the block, gives the firmware the pages of
+the block in place of the user pages or bounce pages, and copies a receive
+back when it ends.
+The pagelist is taken from the same range.
+The page offset of the data, the pagelist type and the fragments are those
+of the normal path.
+It keeps every page the firmware gets for a bulk away from the lowest
+memory, where busdma takes bounce pages and pagelists from; the slots are
+not moved.
+It is read for every bulk, so it can be changed between bulks.
+A value below 0x1000000 (16 MiB), or not below
+.Va hw.vchiq.bulk_lowaddr ,
+is replaced by 0 and the driver prints a line saying so.
+A bulk fails with
+.Er EIO
+when the range has no free block of its size, and the driver prints
+.Dq no bulk data memory above hw.vchiq.bulk_floor .
+The driver does not wait for memory: it makes one reclaim pass and gives up.
+With
+.Va hw.vchiq.bulk_debug
+set, each other bulk prints a line with the physical address of the block,
+and the
+.Dq bounced
+count of its page entries counts the pages of the block.
 .El
 .Ss Unloading
 .Nm
@@ -125,9 +155,10 @@ and the driver stays loaded and keeps working.
 Removing it takes a reboot.
 .Sh LOADER TUNABLES
 .Va hw.vchiq.bulk_debug ,
-.Va hw.vchiq.bulk_alias
-and
+.Va hw.vchiq.bulk_alias ,
 .Va hw.vchiq.bulk_lowaddr
+and
+.Va hw.vchiq.bulk_floor
 (see above).
 .Sh FILES
 .Bl -tag -width ".Pa /boot/modules/vchiq.ko" -compact

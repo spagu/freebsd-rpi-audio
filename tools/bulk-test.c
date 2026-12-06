@@ -60,6 +60,8 @@ main(int argc, char **argv)
 	char err[128];
 	int rc;
 
+	/* Line buffered: a client stuck in the kernel keeps its lines in a file. */
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (bulkParseArgs(argc, argv, &bulkOpt, err, sizeof(err)) != 0) {
 		fprintf(stderr, "bulk-test: %s\n", err);
 		return (64);
