@@ -259,6 +259,7 @@ main(void)
 	testFill();
 	testEntries();
 	testEntriesForm1();
+	testEntryBus();
 	testPagelistEntries();
 	testDecodeRight();
 	testDecodeElsewhere();

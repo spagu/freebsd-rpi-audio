@@ -37,7 +37,7 @@
  
  #include <vm/vm.h>
  #include <vm/pmap.h>
-@@ -45,18 +49,68 @@
+@@ -45,18 +49,69 @@
  #include <vm/vm_page.h>
  #include <vm/vm_pager.h>
  #include <vm/vm_param.h>
@@ -74,15 +74,16 @@
 +
 +/*
 + * hw.vchiq.bulk_alias: test only.  When 0 to 3, the top two bits of the
-+ * VideoCore bus address of every bulk data page, in place of those
-+ * PHYS_TO_VCBUS gives (3, the 0xC0000000 window, on both boards).  Read
-+ * for each bulk, so a test can change it between bulks.  -1, the
-+ * default, keeps PHYS_TO_VCBUS.
++ * VideoCore bus address every bulk data entry is built from, in place of
++ * those PHYS_TO_VCBUS gives (3, the 0xC0000000 window, on both boards).
++ * Read for each bulk, so a test can change it between bulks.  -1, the
++ * default, keeps PHYS_TO_VCBUS for entries of form 0 and gives entries of
++ * form 1 no top bits (see bulk_entry_bus()).
 + */
 +static int vchiq_bulk_alias = -1;
 +SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_alias, CTLFLAG_RWTUN,
 +    &vchiq_bulk_alias, 0,
-+    "Test only: top two bits of bulk data bus addresses (-1 keeps them)");
++    "Test only: top two bits of bulk data entries (-1: by the entry form)");
 +
 +/*
 + * The form of the page entries of a pagelist (see bulk_entry()): 0, the
@@ -107,7 +108,7 @@
  
  #include "vchiq_arm.h"
  #include "vchiq_2835.h"
-@@ -71,6 +125,143 @@
+@@ -71,6 +126,143 @@
   */
  #define VCHIQ_DMA_LOWADDR	0x3fffffff
  
@@ -251,7 +252,7 @@
  /* The data cache line of the ARM cores; the device tree may override it. */
  #if defined(__aarch64__)
  int g_cache_line_size = 64;
-@@ -95,6 +286,12 @@
+@@ -95,6 +287,12 @@
  /* BSD DMA */
  bus_dma_tag_t bcm_slots_dma_tag;
  bus_dmamap_t bcm_slots_dma_map;
@@ -264,7 +265,7 @@
  
  static char *g_fragments_base;
  static char *g_free_fragments;
-@@ -102,10 +299,24 @@
+@@ -102,10 +300,24 @@
  
  static DEFINE_SEMAPHORE(g_free_fragments_mutex);
  
@@ -289,7 +290,7 @@
  	void		*buf;
  	size_t		size;
  } BULKINFO_T;
-@@ -118,6 +329,32 @@
+@@ -118,6 +330,32 @@
  free_pagelist(BULKINFO_T *bi, int actual);
  
  static void
@@ -322,7 +323,7 @@
  vchiq_dmamap_cb(void *arg, bus_dma_segment_t *segs, int nseg, int err)
  {
  	bus_addr_t *addr;
-@@ -211,6 +448,30 @@
+@@ -211,6 +449,30 @@
  	*(char **)&g_fragments_base[i*g_fragment_size] = NULL;
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
@@ -353,7 +354,7 @@
  	if (vchiq_init_state(state, vchiq_slot_zero, 0/*slave*/) !=
  		VCHIQ_SUCCESS) {
  		err = -EINVAL;
-@@ -228,6 +489,8 @@
+@@ -228,6 +490,8 @@
     return 0;
  
  failed_vchiq_init:
@@ -362,7 +363,7 @@
  failed_init_slots:
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  failed_load:
-@@ -242,6 +505,8 @@
+@@ -242,6 +506,8 @@
  vchiq_platform_exit(VCHIQ_STATE_T *state)
  {
  
@@ -371,25 +372,10 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +550,1154 @@
+@@ -285,6 +551,1158 @@
  	return VCHIQ_SUCCESS;
  }
  
-+/*
-+ * Returns the VideoCore bus address of a bulk data page.  alias is
-+ * hw.vchiq.bulk_alias: 0 to 3 replace the top two bits.
-+ */
-+static bus_addr_t
-+bulk_data_bus(vm_paddr_t pa, int alias)
-+{
-+	bus_addr_t addr;
-+
-+	addr = PHYS_TO_VCBUS(pa);
-+	if (alias >= 0 && alias <= 3)
-+		addr = (addr & 0x3fffffff) | ((bus_addr_t)alias << 30);
-+	return (addr);
-+}
-+
 +/*
 + * Returns hw.vchiq.bulk_floor for one bulk, page aligned, or 0 when it is
 + * off.  The value must leave room below the lowaddr of the data tag; one
@@ -475,10 +461,27 @@
 +}
 +
 +/*
-+ * The entry for the page at bus address bus and count more pages after
-+ * it.  Form 0 is the address with the count in its low 12 bits.  Form 1 keeps the top two bits of the address,
-+ * puts the page number of its low 30 bits above the low 8 bits and the
-+ * count into those 8.
++ * The address an entry of a form is built from, for the VideoCore bus
++ * address bus of a bulk data page.  alias is hw.vchiq.bulk_alias: 0 to 3
++ * replace the top two bits.  Otherwise form 0 keeps them and form 1 gets
++ * none: its entry is a page number.  With the window bits above it the
++ * BCM2711 firmware read a page it had read before from a copy of its own
++ * and returned the old contents.
++ */
++static uint32_t
++bulk_entry_bus(uint32_t bus, int alias, int form)
++{
++	if (alias >= 0 && alias <= 3)
++		return ((bus & 0x3fffffff) | (uint32_t)alias << 30);
++	return (form == 1 ? bus & 0x3fffffff : bus);
++}
++
++/*
++ * The entry for the page at address bus (see bulk_entry_bus()) and count
++ * more pages after it.  Form 0 is the address with the count in its low
++ * 12 bits.  Form 1 keeps the top two bits of the address, puts the page
++ * number of its low 30 bits above the low 8 bits and the count into
++ * those 8.
 + */
 +static uint32_t
 +bulk_entry(uint32_t bus, unsigned int count, int form)
@@ -595,8 +598,9 @@
 +		bulk_debug_floor_new(bi->floor_data + offset, count);
 +	bulk_entries_init(&ent, pagelist->addrs, bi->form);
 +	for (i = 0; i < num_pages; i++)
-+		bulk_entries_page(&ent, (uint32_t)bulk_data_bus(pa + ptoa(i),
-+		    vchiq_bulk_alias));
++		bulk_entries_page(&ent, bulk_entry_bus(
++		    (uint32_t)PHYS_TO_VCBUS(pa + ptoa(i)), vchiq_bulk_alias,
++		    bi->form));
 +	bulk_entries_end(&ent);
 +	return (0);
 +}
@@ -936,9 +940,10 @@
 +	page = vchiq_bulk_probe_page;
 +	low = vchiq_bulk_probe_count;
 +	form = vchiq_bulk_probe_form;
-+	if (bulk_probe_entries((uint32_t)bulk_data_bus(bulk_probe.pa,
-+	    vchiq_bulk_alias), atop(bulk_probe.size), page, low, num_pages,
-+	    form, pagelist->addrs) == 0) {
++	if (bulk_probe_entries(bulk_entry_bus(
++	    (uint32_t)PHYS_TO_VCBUS(bulk_probe.pa), vchiq_bulk_alias, form),
++	    atop(bulk_probe.size), page, low, num_pages, form,
++	    pagelist->addrs) == 0) {
 +		printf("vchiq bulk: probe page %u count %d form %d for %u "
 +		    "pages does not fit the %ju pages of the block, transmit "
 +		    "refused\n", page, low, form, num_pages,
@@ -1526,7 +1531,7 @@
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1714,17 @@
+@@ -301,11 +1719,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -1546,7 +1551,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +1736,17 @@
+@@ -317,8 +1741,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -1565,7 +1570,7 @@
  }
  
  void
-@@ -388,57 +1816,134 @@
+@@ -388,57 +1821,135 @@
   * Local functions
   */
  
@@ -1636,8 +1641,9 @@
 +			pl->error = EFBIG;
 +			return;
 +		}
-+		bulk_entries_page(&ent, (uint32_t)bulk_data_bus(
-+		    trunc_page(segs[i].ds_addr), pl->alias));
++		bulk_entries_page(&ent, bulk_entry_bus(
++		    (uint32_t)PHYS_TO_VCBUS(trunc_page(segs[i].ds_addr)),
++		    pl->alias, pl->form));
 +	}
 +	bulk_entries_end(&ent);
 +	pl->error = 0;
@@ -1730,7 +1736,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +1954,100 @@
+@@ -449,72 +1960,100 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -1871,7 +1877,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +2057,8 @@
+@@ -524,8 +2063,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -1882,7 +1888,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +2069,65 @@
+@@ -536,25 +2075,65 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -1958,7 +1964,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +2152,34 @@
+@@ -579,6 +2158,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -1993,7 +1999,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +2203,12 @@
+@@ -602,7 +2209,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -2007,7 +2013,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +2221,24 @@
+@@ -615,16 +2227,24 @@
  		up(&g_free_fragments_sema);
  	}
  

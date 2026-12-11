@@ -506,10 +506,61 @@ Pi 4 (form 1 from the device tree, `dev.vchiq.0.%pnpinfo` `compat=brcm,bcm2711-v
 
 - 611 of 612 cases, the first receives on this board that return the transmitted data. No `mbox0` line in the whole load, `dev.cpu.0.freq` answered at the end, a warm reboot brought the board back.
 - Every data page was a bounce page (the user pages lie above 4 GiB), at addresses from `0x420000` to `0x3b31d000`, so pages at and above `0x2c000000`, which stopped the firmware with entries of form 0, are read and written with form 1.
-- The one failure: the receive of 64 bytes at offset 0 in the `-M 4097` run returned the bytes the buffer held before (`5a`), with a done message of the full count; its entry was `0xc0049f00` (bounce page `0x49f000`). The same case passed in the 15 other runs that have it (7 of `-M 64`, 8 of the quick profile), 5 of them printed with bounce pages from `0x6a9000` to `0x39d9d000`. The cause is open **[U]** (check: repeat `-M 64` some hundred times with `bulk_debug` 2, which reads the receive page before busdma syncs it, and see whether RAM holds the data when the case fails).
+- The one failure: the receive of 64 bytes at offset 0 in the `-M 4097` run returned the bytes the buffer held before (`5a`), with a done message of the full count; its entry was `0xc0049f00` (bounce page `0x49f000`). The same case passed in the 15 other runs that have it (7 of `-M 64`, 8 of the quick profile), 5 of them printed with bounce pages from `0x6a9000` to `0x39d9d000`. The cause is in the section "Old page contents with the window bits in an entry (Pi 4)" **[M]**.
 - `tools/bulk-test.sh`: `run` 3 of 4 the first time (wired +99 pages against the limit 64) and 4 of 4 the second; `abort` 5 of 5 and 4 of 4.
 
-What follows: the form of the page entries was the reason no bulk data arrived on the Pi 4 **[M]**. A receive pagelist takes the same form **[M]**. Open: the one failed receive above, the count field above 1 for more than two pages in one entry beyond what the full profile sends, and the Zero 2 W with this build (its card is in the Pi 3 B) **[U]**.
+What follows: the form of the page entries was the reason no bulk data arrived on the Pi 4 **[M]**. A receive pagelist takes the same form **[M]**. The one failed receive is explained and removed in the next section. Open: the count field above 1 for more than two pages in one entry beyond what the full profile sends, and the Zero 2 W with this build (its card is in the Pi 3 B) **[U]**.
+
+### Old page contents with the window bits in an entry (Pi 4)
+
+The question: where the one receive of 612 with old buffer contents came from.
+
+Read first **[R]** (releng/15.1 `sys/arm64/arm64/busdma_bounce.c`, `bounce_bus_dmamap_sync`): a sync with `PREREAD | PREWRITE`, which 0004 asks for a receive, takes the `PREWRITE` branch only; it copies the user data into the bounce page and writes the lines back without dropping them from the cache. `POSTREAD` invalidates the lines of the bounce page and then copies it to the user page. So after the transfer the ARM reads RAM, and the sync is not the cause.
+
+How often, Pi 4, `vchiq.ko` of the section above, `bulk_debug` 1, `bulk-test -m run -p quick -M 64 -r 25` twenty times (500 tables of 12 cases) **[M]**:
+- 5981 of 6000 cases passed. The 19 failures fell on 8 of the 12 cases, the 1-byte case at offset 3 and seven of the eight cases of 61 and 64 bytes, so the fault is not tied to the receive without fragments. No `mbox0` line.
+- In 19 of 19 the first wrong byte is the first byte of the data or lies at a multiple of 32 in the page of the *transmit*. Four of them (61 or 64 bytes at offset 3, wrong from byte 29 on) arrive through the head fragment of the receive, where byte 29 is no boundary of anything; in the transmit page it is byte 32.
+- Among the wrong bytes: the test pattern of another case, the `5a` fill of a receive buffer, and twice text of kernel messages. None of that is in the transfer that failed, all of it is what a page may have held before.
+- The kernel lines of the last 149 or so cases of each batch were kept (the message buffer holds no more). Of 2460 transmits that had at least 20 cases before them in those lines: the transmit page had been a transmit page before, 6 of 66 failed; it had only been a receive page before, 0 of 47; it does not appear before, 3 of 2347. In the 6 the wrong bytes start in a 32-byte block that the earlier transmit touched; in two of them they are bytes of that block next to the earlier data, which that transfer did not send.
+
+So the firmware returned, for 32-byte blocks of a transmit page it had read in an earlier transfer, what the page held then **[M]**. Where it keeps those blocks is not known **[U]**.
+
+One page for every bulk (`hw.vchiq.bulk_floor=0x1000000`, quick profile `-M 64`; the freed block is taken again, so the page of a transmit is the page of the transfers before it) **[M]**:
+- Data block mapped uncached by the ARM (`hw.vchiq.bulk_floor_uncached=1`): 33 of 240. Mapped cached: 30 of 240. So the ARM data cache is not where the old blocks are kept.
+- `bulk_debug` 2, one table, 5 of 12: the 61 bytes at offset 0 came back as `ff` and 60 zero bytes, which is what the page held at its first transmit (one byte `ff` in a zeroed page), while the block held `5a` before the copy and the pattern after it. The receive of 64 bytes at offset 0 (no fragments) left `5a` in RAM, read with the lines invalidated, at the done message and 200 ms later: the firmware's write did not reach RAM either.
+- The full profile on that block ended in a reset of the board within two minutes of its start, with no panic text in the log; the cause is open **[U]** (it was not repeated).
+
+The top two bits of the entry are the cause **[M]**. Until this section 0004 wrote an entry of form 1 as the top two bits of the bus address (the `0xC0000000` window), the page number shifted left by 8 and the count. With `hw.vchiq.bulk_alias=0` the same module writes the page number and the count only:
+
+| Pi 4, `-M 64` tables | window bits in the entry | no bits above the page number |
+|---|---|---|
+| normal path, 500 tables | 5981 of 6000 | 6000 of 6000 |
+| one page for every bulk, in turn in one load | 16 of 60, then 18 of 60 | 240 of 240, then 60 of 60 |
+
+- A build for this test that put the page number of the whole bus address into the entry (the window in bits 26 and 27) passed 4 of 12 on the one page with each of the windows 1, 2 and 3 and 12 of 12 with window 0, which is the same entry as above.
+- The earlier result that the top two bits "change nothing" (section "The entry form of the Pi 4 firmware") stands for which page the firmware reads; it was measured on a block read once.
+
+The change **[R]** (`patches/0004`, `vchiq_2835_arm.c`, `bulk_entry_bus`): an entry of form 1 gets no bits above the page number; form 0 keeps the window of the bus address as before. `hw.vchiq.bulk_alias` 0 to 3 still replaces the top two bits in both forms, so 3 brings the fault back for a test; the entries of a `bulk_debug` 3 probe transmit follow the same rule. Host test `tests/bulk-probe-test.sh`: 81 of 81, helper lines 100% **[M]**.
+
+With the change, `vchiq.ko` SHA-256 `0b7edb1a...c8592` built on each board with `-Werror`, default tunables **[M]**:
+
+| board | run | passed |
+|---|---|---|
+| Pi 4 | `-M 64`, 500 tables, `bulk_debug` 1 | 6000 of 6000 |
+| Pi 4 | one page for every bulk, 20 tables | 240 of 240 |
+| Pi 4 | the same with `bulk_alias=3` (control), 5 tables | 17 of 60 |
+| Pi 4 | the same with `bulk_alias=-1` again, 5 tables | 60 of 60 |
+| Pi 4 | full profile | 168 of 168 |
+| Pi 4 | `tools/bulk-test.sh run`, `-p full run`, `abort` | 40 of 40, 168 of 168, 5 of 5 |
+| Pi 3 B (form 0) | `-M 64`, 100 tables, module before the change | 1200 of 1200 |
+| Pi 3 B (form 0) | `-M 64`, 100 tables | 1200 of 1200 |
+| Pi 3 B (form 0) | `tools/bulk-test.sh run`, `-p full run`, `abort` | 40 of 40, 168 of 168, 5 of 5 |
+
+- Pi 4: no `mbox0` line in the load, `dev.cpu.0.freq` answered at the end. The script verdicts: `run` 3 of 4 (wired +103 pages against the limit 64 in the first measured run of the load), `-p full run` 4 of 4, `abort` 4 of 4.
+- Pi 3 B: entries printed with the window as before (`0xe5980000` for the page `0x25980000`). Script verdicts: `run` 3 of 4 (wired +121 pages, first measured run of the load), `-p full run` 4 of 4, `abort` 4 of 4.
+- Sound on the Pi 4 with these modules: `play-test.sh -o jack` passed (callbacks +329, underruns 0), `cycle-test.sh` `refuse` 6 of 6, `-n 20 -o jack cycles` 20 of 20, `-n 5 -o jack playing` 5 of 5; the same four results with the modules before the change. The jack was not listened to.
+
+Open **[U]**: what in the firmware keeps the old blocks and why bits above the page number switch it on (no check from the ARM side is known); whether a late write of such a block can change RAM after the transfer (the receive on the one page never reached RAM; check: fill a page, use it for a receive with `bulk_alias=3`, read it for some seconds); the reset in the full profile on one page; the Zero 2 W with this build.
 
 ## Known faults in the patched code
 

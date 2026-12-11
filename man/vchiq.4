@@ -145,19 +145,22 @@ and go to the console and
 .Xr dmesg 8 .
 .It Va hw.vchiq.bulk_alias
 Test only.
-Default \-1, which keeps the bus address the driver computes.
-A value from 0 to 3 replaces the top two bits of the bus address of every
-bulk data page with it (3 is the 0xC0000000 window the driver uses).
+Default \-1: a page entry built from the bus address (the Pi 3 and the
+Zero 2 W) keeps the 0xC0000000 window the driver computes, and an entry
+built from the page number (the Pi 4) has no bits above that number.
+A value from 0 to 3 puts it into the top two bits of every bulk data entry
+instead.
+On the Pi 4 a value other than 0 makes the firmware return old contents of
+pages it has read before.
 It is read for every bulk, so it can be changed between bulks.
 .It Va hw.vchiq.bulk_form
 Test only.
 Default \-1, which keeps the form of the page entries of a bulk that the
 driver takes from its device tree node: with the compatible string
 .Dq brcm,bcm2711-vchiq
-(Pi 4) an entry is the top two bits of the bus address of a page, the page
-number shifted left by 8, and the number of pages that follow in the low
-8 bits; with any other string it is the bus address with that number in the
-low 12 bits.
+(Pi 4) an entry is the page number shifted left by 8 and the number of
+pages that follow in the low 8 bits; with any other string it is the bus
+address with that number in the low 12 bits.
 0 selects the second form and 1 the first for every bulk.
 With the form a board's firmware does not read, the firmware reads and
 writes other memory than the pages of the transfer.
@@ -275,8 +278,10 @@ The top two bits of the entries come from
 Test only.
 Default 0, which builds the page entries of a probe transmit as the normal
 path does: the bus address of the page with the count in its low 12 bits.
-With 1 an entry is the top two bits of the bus address, the page number of
-its low 30 bits shifted left by 8, and the count in the low 8 bits;
+With 1 an entry is the page number of the low 30 bits of the address
+shifted left by 8 and the count in the low 8 bits, with the top two bits of
+.Va hw.vchiq.bulk_alias
+when that is set;
 .Va hw.vchiq.bulk_probe_count
 then goes from \-1 to 255 and one entry names at most 256 pages.
 It is read for every transmit.
@@ -379,5 +384,6 @@ has put it in
 .Pa /boot/modules .
 Bulk transfers are not used by
 .Xr bcm2835_audio 4 .
-On the Pi 4 one receive of 612 test transfers returned the old contents of
-its buffer; the cause is not known.
+On the Pi 4 the full test profile with
+.Va hw.vchiq.bulk_floor
+set ended in a reset of the board once; the cause is not known.

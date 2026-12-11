@@ -61,6 +61,31 @@ addPages(uint32_t *a, int form, uint32_t bus, unsigned int count,
 	return (bulk_entries_end(&ent));
 }
 
+/* The top two bits of the address an entry is built from. */
+static void
+testEntryBus(void)
+{
+	uint32_t a[4];
+	unsigned int n;
+
+	check("entry bus: form 0 keeps the window of the bus address",
+	    bulk_entry_bus(0xf1c5a000u, -1, 0) == 0xf1c5a000u);
+	check("entry bus: form 1 gets no top bits",
+	    bulk_entry_bus(0xf1c5a000u, -1, 1) == 0x31c5a000u);
+	check("entry bus: alias 0 clears the top bits in form 0",
+	    bulk_entry_bus(0xf1c5a000u, 0, 0) == 0x31c5a000u);
+	check("entry bus: alias 3 sets both top bits in form 1",
+	    bulk_entry_bus(0x31c5a000u, 3, 1) == 0xf1c5a000u);
+	check("entry bus: alias 2 replaces the window in form 0",
+	    bulk_entry_bus(0xf1c5a000u, 2, 0) == 0xb1c5a000u);
+	check("entry bus: alias 4 is no alias",
+	    bulk_entry_bus(0xf1c5a000u, 4, 1) == 0x31c5a000u &&
+	    bulk_entry_bus(0xf1c5a000u, 4, 0) == 0xf1c5a000u);
+	n = addPages(a, 1, bulk_entry_bus(0xf1c5a000u, -1, 1), 2, 0, 0);
+	check("entry bus: 2 pages of form 1 are the page number and count",
+	    n == 1 && a[0] == 0x031c5a01u);
+}
+
 /* The pagelist of the normal path, page by page, in both forms. */
 static void
 testPagelistEntries(void)
