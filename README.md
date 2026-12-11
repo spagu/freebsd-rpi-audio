@@ -90,6 +90,17 @@ tools/bulk-test -M 64 -v -V              # client alone: print the service's mes
 - [man/](man/): `vchiq(4)` and `bcm2835_audio(4)`.
 - [patches/](patches/): the changes the FreeBSD sources need, against 15.1.
 
+## Install from the freebsd-rpi package repository
+
+The modules of this repository are also built as the package `freebsd-rpi-audio-kmod` in the signed pkg repository of [freebsd-rpi](https://github.com/spagu/freebsd-rpi), for `FreeBSD:15:aarch64` (`kmods_<minor>` per FreeBSD minor release). On a freebsd-rpi image the repository is already configured; update the drivers, and only them, with:
+
+```sh
+freebsd-rpi-update -n    # dry run
+freebsd-rpi-update       # upgrade, kldxref, names loaded modules that need a reload
+```
+
+On another system, copy `freebsd-rpi.conf` and the public key from the freebsd-rpi repository (`files/pkg/`, `files/keys/`; see docs/BUILD.md there), then `pkg install freebsd-rpi-audio-kmod`. The package kernel must match the release the modules were built for.
+
 ## Licence
 
 BSD-2-Clause for what is written here, see [LICENSE](LICENSE). The VCHIQ sources stay in the FreeBSD tree under their own licence and are not copied into this repository.
