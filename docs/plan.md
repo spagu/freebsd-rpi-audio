@@ -19,6 +19,7 @@ State: both modules build with `-Werror` on the Pi 4 and play sound on its jack;
 | --- | --- | --- |
 | `vchiq` | `sys/contrib/vchiq/` | nothing |
 | `bcm2835_audio` | `sys/arm/broadcom/bcm2835/bcm2835_audio.c` | `vchiq`, `sound` |
+| `bcm2835_i2s` | `driver/bcm2835_i2s/` (own code, issue #1, [i2s.md](i2s.md)) | `sound` (`audio_soc`), `bcm_dma` in GENERIC |
 
 The module names follow the driver names in the tree, so that a later import into `sys/modules/` changes nothing for the user.
 
