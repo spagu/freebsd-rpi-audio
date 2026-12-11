@@ -344,10 +344,10 @@ What follows.
 
 The instrument for point 4 above **[R]** (`patches/0004`, `vchiq_2835_arm.c`):
 - The first transmit under `bulk_debug` 3 takes one contiguous block (`kmem_alloc_contig`, `M_NOWAIT`) of `hw.vchiq.bulk_probe_size` bytes between `hw.vchiq.bulk_probe_floor` and `hw.vchiq.bulk_lowaddr`, maps it uncached and writes into every 32-bit word that word's own physical address. The allocator chooses the place, so the line `probe block phys A..B` is the only source of the address. Without a block the transmit is refused with `EIO` and a console line.
-- Every transmit then carries page entries into that block in place of its data, with the offset of the user buffer: `hw.vchiq.bulk_probe_page` is the page of the block the first entry names, `hw.vchiq.bulk_probe_count` the low 12 bits of that entry (-1: the number of following pages, as the normal path writes it), `hw.vchiq.bulk_alias` the top two bits. An entry that would name a page outside the block is refused. The firmware only reads through these entries; receives take the `bulk_debug` 2 path unchanged.
+- Every transmit then carries page entries into that block in place of its data, with the offset of the user buffer: `hw.vchiq.bulk_probe_page` is the page of the block the first entry names, `hw.vchiq.bulk_probe_count` the low 12 bits of that entry (-1: the number of following pages, as the normal path writes it), `hw.vchiq.bulk_alias` the top two bits. `hw.vchiq.bulk_probe_form` chooses how an entry is built: 0 as the normal path builds it (bus address of the page, count in the low 12 bits), 1 as top two bits, page number of the low 30 bits shifted left by 8, count in the low 8 bits (at most 255). An entry that would name a page outside the block, or a form other than 0 and 1, is refused. The firmware only reads through these entries; receives take the `bulk_debug` 2 path unchanged.
 - After the fragment lines of the receive that follows, one line gives the entry, the address it means and the address the firmware read: the echo is rebuilt from the head and tail lines, each group of four bytes is read as a little-endian word, and the address most words agree on is taken (`firmware read X ... +N bytes from what the entry means`, `not in the filled range`, or `no address` when there is no whole word, as in a 1-byte transfer).
 - Any other value of `bulk_debug` frees the block once no transmit uses it. A new floor or size counts only for a new block (`bulk_debug` 2, then 3).
-- The decode, the fill and the entry building are host-tested from the text of the patch (`tests/bulk-probe-test.sh`, 40 of 40) **[M]**.
+- The decode, the fill and the entry building are host-tested from the text of the patch (`tests/bulk-probe-test.sh`, 64 of 64 with both entry forms) **[M]**.
 
 Zero 2 W, control, `vchiq.ko` SHA-256 `4f6b1fdc...0c4c0` built on the board with `-Werror`, `bcm2835_audio.ko` not loaded, default `bulk_lowaddr`, `bulk-test -m run -p quick -M 61 -t 30 -v` **[M]**:
 
@@ -407,7 +407,7 @@ What follows.
 The instrument for point 4 above **[R]** (`patches/0004`, `vchiq_2835_arm.c`, `bulk_probe_scan`):
 - After the decode line, the receive that follows a probe transmit searches RAM for the echo. The firmware reads a page at the offset of the pagelist (section above), so every page is compared at that offset only, and the part of an echo that crosses into a second page at offset 0. RAM is `dump_avail`: all of it at any address, with the kernel; a page the direct map does not hold (`PHYS_IN_DMAP`) is counted and not read.
 - One line per page that holds the bytes, `probe entry E page I -> phys A, D bytes from what the entry means`, with `(probe block)` when it lies in the block, at most 16; then `probe scan entry E page I: H matches of K known bytes at page offset O in N pages of RAM up to T (U more not in the direct map)`. A part with fewer than 8 known bytes, or whose bytes all hold one value, is not searched for (`skipped`).
-- The two helpers that split an echo by page and compare a page are host-tested from the text of the patch (`tests/bulk-probe-test.sh`, 53 of 53, 100% of the helper lines) **[M]**.
+- The two helpers that split an echo by page and compare a page are host-tested from the text of the patch (`tests/bulk-probe-test.sh`, 64 of 64, 100% of the helper lines) **[M]**.
 
 Pi 3 B, control (the Zero 2 W was not available for this run), `vchiq.ko` SHA-256 `51c147dd...8bfa7` built on the board with `-Werror`, `bcm2835_audio.ko` not loaded, default `bulk_lowaddr`, `bulk_probe_size` `0x1000000`, `bulk-test -m run -p quick -M 61 -t 30 -v` **[M]**:
 
@@ -419,7 +419,7 @@ Pi 3 B, control (the Zero 2 W was not available for this run), `vchiq.ko` SHA-25
 Pi 4, the same sources built on the board (the same SHA-256), `kenv hw.vchiq.bulk_lowaddr=0x2bffffff` so that no probe block can lie at or above `0x2c000000`, loaded with `bulk_debug` 2, `bcm2835_audio.ko` not loaded, the same client line **[M]**:
 
 - Eleven runs in one load: 8 of 8 transmits with a done line in each, no `mbox0` line, `dev.cpu.0.freq` answered at the end, and a warm reboot brought the board back. `bulk_debug` 2 first: 0 of 8. Both 64 MiB blocks were taken by their first warm-up run (`0x8000000`–`0xbffffff`, then `0x10000000`–`0x13ffffff`).
-- Each search walked 2061299 pages up to `0x200000000`, 0 not in the direct map. The first segment of `vm.phys_segs` starts at `0x2000`; whether `dump_avail` holds the two pages below it was not read **[U]** (check: print `dump_avail[0]` in the scan line).
+- Each search walked 2061299 pages up to `0x200000000`, 0 not in the direct map. The first segment of `vm.phys_segs` starts at `0x2000`; the scan line now prints where `dump_avail` starts: `0x2000` on this board and on the Pi 3 B, so the two pages below it are not searched **[M]**.
 - `dma-ranges` of the firmware's device tree (`ofwdump -p`): `/soc` maps bus `0xc0000000` to physical 0, size `0x40000000`; `/emmc2bus` the same; `/scb` maps 0 to 0, size `0x400000000`. So the tree states the offset the driver uses and none that explains the reads below.
 
 | entry of the 61-byte cases | runs | echo | pages the search found in every run |
@@ -440,7 +440,45 @@ Pi 4, the same sources built on the board (the same SHA-256), `kenv hw.vchiq.bul
 What follows.
 1. For two entries the address the firmware read is now measured: entry `0xc8001000` reads physical `0x10000` (and its next page `0x11000`), entry `0xd0000000` reads `0x100000000` (next page `0x100001000`), RAM above 4 GiB **[M]**. Neither is the address in the low 30 bits, and the two differ from it by different amounts, so no fixed offset connects entry and address.
 2. A reading that fits every pair **[R]**: the firmware of this board takes the page number from the bits above the low 8 of an entry and the count from the low 8 bits, so the address is the entry shifted left by 4 with the count bits cleared. `0xc8001000` then gives `0x80010000` in its low 32 bits, which is `0x10000` behind the two top bits of a 32-bit bus address; `0xd0000000` gives bit 32, `0x100000000`; `0xc8000000` gives 0, where the EL3 code would lie, a page the search does not cover; the page after `0xc8000001` is `0x1000`, also not covered, and not `0x10000`; a count of 4095 sets four bits of the page number, which is why the first page read `00` instead of the code in the section above while counts up to 255 changed nothing; and an entry at `0x2c000000` gives an address above `0x200000000`, the end of RAM, where the firmware stopped. Entries without bit 30 (alias 0 and 2) echo one byte value, so that bit takes part in a way this reading does not explain.
-3. That reading is **[U]** until an entry built in that form returns the fill. Check: a probe entry `0x40000000 | (page number << 8) | count` for a page of the probe block (for the block at `0x8000000`: `0x40800000`); the decode line must then name the address meant. If it does, the pagelist of this firmware needs entries of that form, and how the driver tells the two firmwares apart is the next question.
+3. That reading was checked with entries built in that form; the next section has the run.
+
+### The entry form of the Pi 4 firmware (`hw.vchiq.bulk_probe_form`)
+
+The instrument **[R]** (`patches/0004`, `vchiq_2835_arm.c`, `bulk_probe_entry`): under `bulk_debug` 3, `hw.vchiq.bulk_probe_form` 1 builds every probe entry as the top two bits of the bus address (`hw.vchiq.bulk_alias`), the page number of its low 30 bits shifted left by 8, and the count of following pages in the low 8 bits. For a block at `0x8000000` behind alias 1 the first entry is `0x40800000`. Form 0, the default, is the entry of the normal path. The debug lines of a probe transmit decode their entries by the form in use. Host test of the entry building and its inverse: `tests/bulk-probe-test.sh`, 64 of 64 **[M]**.
+
+Both boards ran `vchiq.ko` SHA-256 `66ff5f57...584df`, built on each board with `-Werror` from the same sources, `bcm2835_audio.ko` not loaded, `bulk-test -m run -p quick -M 61 -t 30 -v` (8 transmits a run, 4 of them of 61 bytes, which give a decode line with an address).
+
+Pi 3 B, control, default `bulk_lowaddr`, 16 MiB block at `0x11000000` **[M]**:
+
+- `bulk_debug` 0 before and after the probe: 8 of 8 each.
+- Form 0, four runs (two at page 0 before form 1, one at page 100, one after form 1): 16 of 16 decode lines give the address the entry means, and 16 of 16 searches find that page in the block, each the only match.
+- Form 1, one run, entry `0xc1100000`: 0 of 4 decode lines give the fill. The search found one page in each of 4 of 4 searches, at `0x1100000`, `0x1100003`, `0x110003f` and `0x1101000`: the address in the low 30 bits of the entry read as form 0. So this firmware reads form 0 and not form 1.
+- Form 2: 8 of 8 transmits refused with the console line, the firmware unaffected (the run after it passed as above).
+
+Pi 4, `kenv hw.vchiq.bulk_lowaddr=0x2bffffff`, loaded with `bulk_debug` 2, 64 MiB block at `0x8000000`–`0xbffffff` taken by the first warm-up run **[M]**:
+
+- Eleven runs in one load: 8 of 8 transmits with a done line in each, no `mbox0` line, `dev.cpu.0.freq` answered at the end, and a warm reboot brought the board back.
+- Form 0, default alias, before and after the form 1 runs (entry `0xc8000000`): 0 of 8 decode lines give the fill; the echo is the EL3 code of the earlier runs (first word `0xfe104000`), as before.
+- Form 1, seven runs: 28 of 28 decode lines give the address the entry means, with every word of the echo agreeing and 61 of 61 bytes equal to the fill, and 28 of 28 searches find that page in the block.
+
+| run | first entry | decode lines that give the fill | address read for offset 3 |
+|---|---|---|---|
+| alias 1, page 0 (twice) | `0x40800000` | 4 of 4, 4 of 4 | `0x8000003` |
+| alias 1, page 1 | `0x40800100` | 4 of 4 | `0x8001003` |
+| alias 1, page 8192 | `0x40a00000` | 4 of 4 | `0xa000003` |
+| alias 0 (bits 30 and 31 clear) | `0x00800000` | 4 of 4 | `0x8000003` |
+| alias 2 (bit 31 only) | `0x80800000` | 4 of 4 | `0x8000003` |
+| alias 3 (both) | `0xc0800000` | 4 of 4 | `0x8000003` |
+
+- The transfer at offset 4093 crosses into a second page; its entry carries the count 1 in the low 8 bits (`0x40800001`), and the search found the second part at the next page of the block (`0x8001000`, `0x8002000`, `0xa001000`) in 7 of 7 runs.
+- 24 of 28 searches had that one match. The other 4, all second parts at offset 0, also matched pages above 4 GiB (`0x10802b000`, `0x19fa2b000`), which hold the same 58 bytes; they are copies of the echo, as in the section above.
+- The client counted 0 of 8 in every probe run, as it must: it compares with the data it sent, and the firmware returned the fill.
+
+What follows.
+1. The Pi 4 firmware reads a data page entry as page number shifted left by 8 with the count in the low 8 bits **[M]** for pages below 1 GiB and the counts 0 and 1. The Pi 3 B firmware reads it as bus address with the count in the low 12 bits **[M]**, as the Zero 2 W firmware does. The driver writes that second form on every board, which is why no bulk data arrived on the Pi 4.
+2. With form 1 the top two bits of an entry change nothing on the Pi 4 (16 of 16 decode lines over the four settings) **[M]**. With form 0 they did change the echo (section above); that is not explained **[U]**.
+3. Not measured **[U]**: a count above 1 in form 1 (check: `hw.vchiq.bulk_probe_count` 255 and a transfer of more than two pages); whether the count field is 8 bits wide; how a page at or above 1 GiB is named (the data tag keeps bulk pages below it, so the driver does not need it); the form of the entries the firmware expects in a receive pagelist (check: a receive whose entries are built in form 1 and a transmit in form 1 before it, compared by the client).
+4. Next: the normal path has to write entries of form 1 on the Pi 4 and of form 0 on the other boards, and what tells the two firmwares apart is open **[U]** (candidates to read: the `compatible` of the SoC in the device tree, the version fields the firmware writes into slot zero).
 
 ## Known faults in the patched code
 

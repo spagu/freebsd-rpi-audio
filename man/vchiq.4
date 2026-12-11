@@ -255,9 +255,21 @@ A transmit whose entries would name a page outside the probe block, or a
 value outside \-1 to 4095, is refused with
 .Er EIO
 and the line
-.Dq probe page P count C for N pages does not fit the B pages of the block .
+.Dq probe page P count C form F for N pages does not fit the B pages of the block .
 The top two bits of the entries come from
 .Va hw.vchiq.bulk_alias .
+.It Va hw.vchiq.bulk_probe_form
+Test only.
+Default 0, which builds the page entries of a probe transmit as the normal
+path does: the bus address of the page with the count in its low 12 bits.
+With 1 an entry is the top two bits of the bus address, the page number of
+its low 30 bits shifted left by 8, and the count in the low 8 bits;
+.Va hw.vchiq.bulk_probe_count
+then goes from \-1 to 255 and one entry names at most 256 pages.
+It is read for every transmit.
+Any other value refuses the transmit with
+.Er EIO
+and the line above.
 .It Va hw.vchiq.firmware_memory
 Read-only.
 The memory split the firmware reports, asked through the mailbox property
@@ -291,9 +303,10 @@ Removing it takes a reboot.
 .Va hw.vchiq.bulk_floor_uncached ,
 .Va hw.vchiq.bulk_probe_floor ,
 .Va hw.vchiq.bulk_probe_size ,
-.Va hw.vchiq.bulk_probe_page
-and
+.Va hw.vchiq.bulk_probe_page ,
 .Va hw.vchiq.bulk_probe_count
+and
+.Va hw.vchiq.bulk_probe_form
 (see above).
 .Sh FILES
 .Bl -tag -width ".Pa /boot/modules/vchiq.ko" -compact
