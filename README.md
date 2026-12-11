@@ -4,7 +4,7 @@
 
 <p align="center">
   <img alt="FreeBSD 15.1 arm64" src="https://img.shields.io/badge/FreeBSD-15.1%20arm64-AB2B28?style=flat-square&labelColor=1f2328&logo=freebsd&logoColor=white">
-  <img alt="Raspberry Pi 4 Model B and Zero 2 W" src="https://img.shields.io/badge/Raspberry%20Pi-4%20B%20%C2%B7%20Zero%202%20W-C51A4A?style=flat-square&labelColor=1f2328&logo=raspberrypi&logoColor=white">
+  <img alt="Raspberry Pi 4 Model B, 3 Model B and Zero 2 W" src="https://img.shields.io/badge/Raspberry%20Pi-4%20B%20%C2%B7%203%20B%20%C2%B7%20Zero%202%20W-C51A4A?style=flat-square&labelColor=1f2328&logo=raspberrypi&logoColor=white">
   <img alt="Status: first sound on Pi 4" src="https://img.shields.io/badge/status-first%20sound%20on%20Pi%204-9A6700?style=flat-square&labelColor=1f2328">
   <img alt="Licence BSD-2-Clause" src="https://img.shields.io/badge/licence-BSD--2--Clause-6E7781?style=flat-square&labelColor=1f2328">
 </p>
@@ -27,6 +27,7 @@ With them both modules build with `-Werror` for arm64 and armv7 and play sound o
 | Board | Sound outputs | With these modules |
 | --- | --- | --- |
 | Pi 4 Model B | 3.5 mm jack, HDMI | `pcm0`, a melody heard on the jack [M]; HDMI not tried |
+| Pi 3 Model B | 3.5 mm jack, HDMI | `pcm0`, tone played to the jack with growing counters, 20 of 20 reload cycles [M]; not yet listened to; HDMI not tried |
 | Pi Zero 2 W | HDMI | not tried yet; its device tree node matches the driver [M] |
 | Pi 5 Model B | HDMI | out of scope: the firmware describes no VCHIQ device there and the board has no jack |
 

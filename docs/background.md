@@ -34,6 +34,18 @@ With [patches/](../patches/) applied, both modules loaded on stock GENERIC:
 - The jack is output only: `pcm0` is listed as `(play)` **[M]** and the driver has no record channel **[R]** (`bcm2835_audio.c`).
 - This was without `dtparam=audio=on` in `config.txt` **[M]**: the device tree node `bcm2835_audio` is `disabled`, but the driver attaches through `identify`, not the device tree.
 
+## What the modules show on the Pi 3 B
+
+Raspberry Pi 3 Model B Rev 1.2 (BCM2837), FreeBSD 15.1 GENERIC, modules built on the board from `bd51637` with no change for this board.
+
+- Before loading: `/dev/sndstat` reads "No devices installed"; the node `mailbox@7e00b840` lists `brcm,bcm2836-vchiq` then `brcm,bcm2835-vchiq`, `reg` 0x7e00b840 size 0x3c, `interrupts` `<0 2>` **[M]** (`ofwdump -p /soc/mailbox@7e00b840`), the same as on the Zero 2 W.
+- `make all SYSDIR=/usr/src/sys` builds both modules; `kldload` of both returns 0 **[M]**.
+- `vchiq0: <BCM2835 VCHIQ> mem 0x7e00b840-0x7e00b87b irq 54 on simplebus0`, `vchiq: local ver 8 (min 3), remote ver 8.`, `pcm0: <VCHIQ audio> on vchiq0`; `/dev/sndstat` lists `pcm0: <VCHIQ audio> (play) default` **[M]**.
+- `play-test.sh -o jack`: PASS, `fmt=0x10 ch=2 rate=48000`, callbacks +329, underruns +0, submitted +668000, retrieved +630040 **[M]**.
+- `cycle-test.sh`: `refuse` 6 of 6, `-n 20 -o jack cycles` 20 of 20, `-n 5 -o jack playing` 5 of 5 **[M]**.
+- `cycle-test.sh -n 100 leak`, run twice in a row: 100 of 100 cycles each time, malloc types `VCHI`, `busdma`, `bounce` and the zones flat, but wired pages +311 and then +155 against the limit of 64, so the verdict failed both times (108 of 109 checks) **[M]**. The board ran Wi-Fi and Bluetooth modules of other work during the runs and no idle or play-only control was taken, so whether the growth belongs to the reloads is **[U]** (check: `memsnap.sh` around the same time span idle, then around play-only runs, then a third and fourth `leak` run to see whether the delta keeps falling as it did on the cold board of the 0.1 warm-up measurement).
+- Whether the tone is audible on the jack is **[U]**: nobody listened (check: `play-test.sh -o jack -l` with headphones). HDMI (`dest=2`) was not tried.
+
 ## Why the code did not run on arm64
 
 - `files.arm64` lists the VCHIQ files, but they do not compile for arm64 **[M]**: `dsb()` without an argument, `dcache_wbinv_poc`, `machine/fdt.h`, pointer-to-`int` casts **[R]**.
