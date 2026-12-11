@@ -1,15 +1,11 @@
-# Shared by both modules.
+# Shared by the VCHIQ modules (vchiq, bcm2835_audio).
 #
 # The sources come from the FreeBSD tree in SYSDIR.  tools/prepare-src.sh
 # copies them to driver/src and applies patches/*.patch there; SYSDIR is
 # not changed.  The flags are those of the vchiq lines of
 # sys/conf/files.arm64 in FreeBSD 15.1.
 
-SYSDIR?=	/usr/src/sys
-
-# make install puts the modules in /boot/modules (DESTDIR is honoured), not
-# in /boot/kernel, which belongs to the base system.
-KMODDIR?=	/boot/modules
+.include "kmod.mk"
 
 VCHIQ_TOP=	${.CURDIR:H:H}
 VCHIQ_SRC=	${.CURDIR:H}/src/sys

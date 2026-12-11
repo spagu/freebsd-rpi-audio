@@ -28,6 +28,7 @@ With them both modules build with `-Werror` for arm64 and armv7 and play sound o
 | --- | --- | --- |
 | Pi 4 Model B | 3.5 mm jack, HDMI | `pcm0`, a melody heard on the jack [M]; HDMI not tried |
 | Pi 3 Model B | 3.5 mm jack, HDMI | `pcm0`, tone and tune played to the jack and heard by the owner, 20 of 20 reload cycles [M]; HDMI not tried |
+| Pi 3 Model B, without the firmware | 3.5 mm jack | `bcm2835_pwmaudio`: PWM block fed by DMA, plays at 48008 Hz with 0 underruns [M]; not yet listened to ([docs/pwm-audio.md](docs/pwm-audio.md)) |
 | Pi Zero 2 W | HDMI | not tried yet; its device tree node matches the driver [M] |
 | Pi 5 Model B | HDMI | out of scope: the firmware describes no VCHIQ device there and the board has no jack |
 
@@ -44,7 +45,7 @@ sysctl dev.pcm.0.dest=1        # 0 auto, 1 headphone jack, 2 HDMI
 Install and start at boot (as root):
 
 ```sh
-make install                   # modules to /boot/modules, vchiq(4) and bcm2835_audio(4) to /usr/local/share/man
+make install                   # modules to /boot/modules, their man pages to /usr/local/share/man
 sysrc kld_list+="vchiq bcm2835_audio"
 sh tools/boot-check.sh         # after the next boot, before loading anything by hand: "7 of 7 passed"
 ```
@@ -57,6 +58,13 @@ Test playback (build the player first):
 cc -O2 -o tools/melody tools/melody.c tools/melody-synth.c -lm
 sh tools/play-test.sh -o jack   # tone, then compares the dev.pcm.0 counters
 sh tools/play-test.sh -l        # tone and tune, for listening
+```
+
+Pi 3 B jack without the firmware (`bcm2835_audio` not loaded; no `config.txt` change):
+
+```sh
+kldload ./driver/bcm2835_pwmaudio/bcm2835_pwmaudio.ko
+sh tools/play-test.sh -u 0 -d /dev/dsp0 -l   # turn the headphones down: no volume control
 ```
 
 Do not expect `kldunload vchiq` to work: it refuses with "Device busy" after 0003; `bcm2835_audio` can be unloaded.
@@ -87,7 +95,8 @@ tools/bulk-test -M 64 -v -V              # client alone: print the service's mes
 - [docs/background.md](docs/background.md): what the boards show and what the FreeBSD sources hold.
 - [docs/upstream.md](docs/upstream.md): the history of this code in FreeBSD, why arm64 GENERIC lacks it, and how the patches relate to FreeBSD main.
 - [docs/plan.md](docs/plan.md): steps, constraints, open questions.
-- [man/](man/): `vchiq(4)` and `bcm2835_audio(4)`.
+- [docs/pwm-audio.md](docs/pwm-audio.md): the Pi 3 B jack through the PWM block and DMA, without the firmware: pins, registers, design, runs.
+- [man/](man/): `vchiq(4)`, `bcm2835_audio(4)` and `bcm2835_pwmaudio(4)`.
 - [patches/](patches/): the changes the FreeBSD sources need, against 15.1.
 
 ## Licence

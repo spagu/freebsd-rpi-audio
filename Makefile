@@ -3,7 +3,7 @@
 # BSD-specific work is in driver/ and man/.
 #
 #   make test                      host tests (the default target)
-#   make all                       board: build both modules (SYSDIR=/usr/src/sys)
+#   make all                       board: build the modules (SYSDIR=/usr/src/sys)
 #   make install [DESTDIR=/stage]  board: modules to /boot/modules, man pages
 #                                  to /usr/local/share/man
 #   make deinstall [DESTDIR=...]   board: remove what install put there
@@ -19,6 +19,7 @@ test:
 	sh tests/bulk-test-test.sh
 	sh tests/bulk-test-script-test.sh
 	sh tests/bulk-probe-test.sh
+	sh tests/pwmaudio-test.sh
 	sh tests/sysctl-docs-test.sh
 
 all install deinstall clean:
