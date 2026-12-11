@@ -1,0 +1,4 @@
+Audio output of the Raspberry Pi boards: vchiq, the transport to the VideoCore
+firmware, and bcm2835_audio, the sound(4) driver on top of it. The modules are
+built against the kernel sources of the running release with the patches of the
+project applied.
