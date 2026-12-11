@@ -248,6 +248,8 @@ testDecodeEdges(void)
 	    d.same == 64 && d.agree == d.words && d.words == 15);
 }
 
+#include "bulk-probe-test-scan.c"
+
 int
 main(void)
 {
@@ -258,6 +260,8 @@ main(void)
 	testDecodeElsewhere();
 	testDecodeNone();
 	testDecodeEdges();
+	testNeedle();
+	testMatch();
 	printf("%u of %u passed\n", passed, total);
 	return (passed == total ? 0 : 1);
 }

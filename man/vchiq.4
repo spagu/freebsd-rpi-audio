@@ -1,5 +1,5 @@
 .\" Manual page for the vchiq module built by this repository.
-.Dd December 6, 2026
+.Dd December 11, 2026
 .Dt VCHIQ 4
 .Os
 .Sh NAME
@@ -110,6 +110,25 @@ or
 when the address lies outside the block, or
 .Dq ... -> no address: L bytes known, N whole words, at most W agree, first word X (...)
 when no two words of the echo give the same address.
+The same receive then searches RAM for the echo: every page of the
+kernel's dump ranges that the direct map holds, at any physical address,
+is compared at the page offset of the transfer, and the part of an echo
+that crosses into a second page at offset 0.
+Each page that holds the bytes prints
+.Dq probe entry E page I -> phys A, D bytes from what the entry means ,
+with
+.Dq (probe block)
+when it lies in the block, at most 16 lines for one page of the echo, and
+the search ends with
+.Dq probe scan entry E page I: H matches of K known bytes at page offset O in N pages of RAM up to T (U more not in the direct map) .
+A part with fewer than 8 known bytes, or whose bytes all hold one value, is
+not searched for:
+.Dq probe scan entry E page I skipped: K bytes known, too few
+or
+.Dq ... all of one value .
+A match can also be a page that holds a copy of the echo, such as the
+buffer of an earlier receive; the address that returns in every run is the
+one the firmware read.
 E is the first page entry as sent, M the physical address of the first
 byte it names, R the address the echo says the firmware read the first
 byte from: every 4 echo bytes that form a whole word of the fill give it as

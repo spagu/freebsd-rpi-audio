@@ -44,7 +44,7 @@ Raspberry Pi 3 Model B Rev 1.2 (BCM2837), FreeBSD 15.1 GENERIC, modules built on
 - `play-test.sh -o jack`: PASS, `fmt=0x10 ch=2 rate=48000`, callbacks +329, underruns +0, submitted +668000, retrieved +630040 **[M]**.
 - `cycle-test.sh`: `refuse` 6 of 6, `-n 20 -o jack cycles` 20 of 20, `-n 5 -o jack playing` 5 of 5 **[M]**.
 - `cycle-test.sh -n 100 leak`, run twice in a row: 100 of 100 cycles each time, malloc types `VCHI`, `busdma`, `bounce` and the zones flat, but wired pages +311 and then +155 against the limit of 64, so the verdict failed both times (108 of 109 checks) **[M]**. The board ran Wi-Fi and Bluetooth modules of other work during the runs and no idle or play-only control was taken, so whether the growth belongs to the reloads is **[U]** (check: `memsnap.sh` around the same time span idle, then around play-only runs, then a third and fourth `leak` run to see whether the delta keeps falling as it did on the cold board of the 0.1 warm-up measurement).
-- Whether the tone is audible on the jack is **[U]**: nobody listened (check: `play-test.sh -o jack -l` with headphones). HDMI (`dest=2`) was not tried.
+- The owner heard the sound on the jack **[M]**: `melody tune` and `melody tone 440 40` with `dest=1` and the mixer at 100; over the four plays callbacks reached 6101 with 1 underrun. At the default volume of 75 the first 7-second tune was not noticed. The mixer shows a left and a right value, but `bcmmix_set` keeps the left one only and the firmware gets one volume for both channels **[R]** (`bcm2835_audio.c`). HDMI (`dest=2`) was not tried.
 
 ## Why the code did not run on arm64
 
@@ -400,7 +400,47 @@ What follows.
 1. For none of the entries tried (`0x8000000`, `0x8001000`, `0xa000000`, `0xbffe000`, `0x10000000`) does this firmware read the RAM at the address in the low 30 bits, where the fill lay and the ARM read it back; on the Zero 2 W it does for every entry **[M]**. The pagelist address in the message is still read as given.
 2. What it reads instead is RAM the ARM side wrote: EL3 code, device tree strings, a kernel translation table, kernel data with a direct-map pointer. Where those pages lie is **[U]**. The translation table and the pointer refer to RAM above 4 GiB, so one reading is that the firmware of this 8 GiB board reaches a different part of RAM through the entry than the first GiB; "entry minus `0x8000000`" and a plain mask of the low 27 bits do not fit (`0x10000000` would then read the block left at `0x8000000`, or the same code as `0x8000000`) **[R]**.
 3. An entry at `0x2c000000` stops the firmware at the first transmit, of one byte; so a transmit alone can stop it, not only a receive with full cache lines **[M]**. Entries at `0x10000000` did not stop it in this run, while a run of the section "The Pi 4 runs with the limit `0x2fffffff` and the floor" with data pages from `0x10000000` to `0x21001000` ended in a reset.
-4. Check, without a probe block **[U]**: let the driver search RAM for the bytes of the echo (the scan of `bulk_debug` 2 already walks RAM for the pattern), which gives the physical address the firmware read for each entry; with two or three such pairs the mapping from entry to address follows. Also read `dma-ranges` of the firmware's device tree on the board (`ofwdump`) for the bus-to-physical offset the firmware states. No entry at or above `0x2c000000`, and no read of `/dev/mem` at 0.
+4. Check, without a probe block (done in the next section): let the driver search RAM for the bytes of the echo (the scan of `bulk_debug` 2 already walks RAM for the pattern), which gives the physical address the firmware read for each entry; with two or three such pairs the mapping from entry to address follows. Also read `dma-ranges` of the firmware's device tree on the board (`ofwdump`) for the bus-to-physical offset the firmware states. No entry at or above `0x2c000000`, and no read of `/dev/mem` at 0.
+
+### The search of RAM for the echo (`hw.vchiq.bulk_debug` 3)
+
+The instrument for point 4 above **[R]** (`patches/0004`, `vchiq_2835_arm.c`, `bulk_probe_scan`):
+- After the decode line, the receive that follows a probe transmit searches RAM for the echo. The firmware reads a page at the offset of the pagelist (section above), so every page is compared at that offset only, and the part of an echo that crosses into a second page at offset 0. RAM is `dump_avail`: all of it at any address, with the kernel; a page the direct map does not hold (`PHYS_IN_DMAP`) is counted and not read.
+- One line per page that holds the bytes, `probe entry E page I -> phys A, D bytes from what the entry means`, with `(probe block)` when it lies in the block, at most 16; then `probe scan entry E page I: H matches of K known bytes at page offset O in N pages of RAM up to T (U more not in the direct map)`. A part with fewer than 8 known bytes, or whose bytes all hold one value, is not searched for (`skipped`).
+- The two helpers that split an echo by page and compare a page are host-tested from the text of the patch (`tests/bulk-probe-test.sh`, 53 of 53, 100% of the helper lines) **[M]**.
+
+Pi 3 B, control (the Zero 2 W was not available for this run), `vchiq.ko` SHA-256 `51c147dd...8bfa7` built on the board with `-Werror`, `bcm2835_audio.ko` not loaded, default `bulk_lowaddr`, `bulk_probe_size` `0x1000000`, `bulk-test -m run -p quick -M 61 -t 30 -v` **[M]**:
+
+- `hw.vchiq.firmware_memory`: `arm base 0 size 0x3b400000, vc base 0x3b400000 size 0x4c00000`. `bulk_debug` 0 before and after the probe: 8 of 8.
+- The 16 MiB block was taken by the first warm-up run, at `0x1e000000`. Two measured runs (page 0 and page 100): 4 of 4 decode lines of the 61-byte cases each give the address the entry means, as on the Zero 2 W.
+- The search found the page the entry means in 8 of 8 searches, at +0 bytes and marked `(probe block)`: entries `0xde000000` and `0xde064000` at the offsets 0, 3 and 63, and the 58 bytes of the second page of the transfer at offset 4093 (`0x1e001000`, `0x1e065000`). Each search walked 242686 pages up to `0x3b400000`, 0 not in the direct map. 7 of 8 searches had that one match; one had a second match outside the block (`0x7c2b000`), a page that held the same 58 bytes. The 8 one-byte cases and the two 3-byte first parts were skipped as too few.
+- So the search names the address the firmware read where that address is known from the fill, and a second match can be a copy of the echo elsewhere in RAM.
+
+Pi 4, the same sources built on the board (the same SHA-256), `kenv hw.vchiq.bulk_lowaddr=0x2bffffff` so that no probe block can lie at or above `0x2c000000`, loaded with `bulk_debug` 2, `bcm2835_audio.ko` not loaded, the same client line **[M]**:
+
+- Eleven runs in one load: 8 of 8 transmits with a done line in each, no `mbox0` line, `dev.cpu.0.freq` answered at the end, and a warm reboot brought the board back. `bulk_debug` 2 first: 0 of 8. Both 64 MiB blocks were taken by their first warm-up run (`0x8000000`–`0xbffffff`, then `0x10000000`–`0x13ffffff`).
+- Each search walked 2061299 pages up to `0x200000000`, 0 not in the direct map. The first segment of `vm.phys_segs` starts at `0x2000`; whether `dump_avail` holds the two pages below it was not read **[U]** (check: print `dump_avail[0]` in the scan line).
+- `dma-ranges` of the firmware's device tree (`ofwdump -p`): `/soc` maps bus `0xc0000000` to physical 0, size `0x40000000`; `/emmc2bus` the same; `/scb` maps 0 to 0, size `0x400000000`. So the tree states the offset the driver uses and none that explains the reads below.
+
+| entry of the 61-byte cases | runs | echo | pages the search found in every run |
+|---|---|---|---|
+| `0xc8000000` (alias 3 or default) | 3 | the EL3 code of the section above (first word `0xfe104000`) | none at the offsets 0 and 3 (0 of 6 searches) |
+| `0x48000000` (alias 1) | 1 | the same code | none at the offsets 0 and 3 |
+| `0x88000000` (alias 2), `0x08000000` (alias 0) | 1 each | one byte value in all 61 bytes | not searched |
+| `0xc8001000` (probe page 1) | 1 | device tree strings (first word `0x306d7770`) | `0x10000`, `0x10003`, `0x1003f`, each the only match |
+| `0xc8001001`, second page | 1 | strings | `0x11000`, the only match |
+| `0xca000000` | 1 | `ff` in all 61 bytes | not searched |
+| `0xd0000000` | 2 | words of the form of translation table entries (first word `0x2000003`) | `0x100000000`, `0x100000003`, `0x10000003f` in 6 of 6 searches |
+| `0xd0000001`, second page | 2 | the same kind | `0x100001000` in 2 of 2 |
+
+- The second page behind `0xc8000001` (the page after `0x8000000` by the count) did not match at `0x10000` or `0x11000`: 0 matches in 2 of 4 runs, and one match each in the other two at different addresses above 4 GiB (`0x19182b000`, `0x19142b000`). So that page is not the page entry `0xc8001000` reads **[M]**.
+- Matches that do not return: the code at offset 63 matched `0x189a1603f` in 2 of 4 runs; in the second run with `0xd0000000` two more pages matched (`0x19ee1603f`, `0x19ee2b000`). They lie at the page offsets of the transfers and are not the user pages the debug lines name for those bulks; what holds them is **[U]** (a candidate: pages of an earlier client that still hold a received echo; check: fill the client's receive buffer before each receive).
+- In the run with `0xca000000` the client counted 4 of 8: the four 1-byte cases passed. The byte echoed there was not compared with the fill by hand **[U]**.
+
+What follows.
+1. For two entries the address the firmware read is now measured: entry `0xc8001000` reads physical `0x10000` (and its next page `0x11000`), entry `0xd0000000` reads `0x100000000` (next page `0x100001000`), RAM above 4 GiB **[M]**. Neither is the address in the low 30 bits, and the two differ from it by different amounts, so no fixed offset connects entry and address.
+2. A reading that fits every pair **[R]**: the firmware of this board takes the page number from the bits above the low 8 of an entry and the count from the low 8 bits, so the address is the entry shifted left by 4 with the count bits cleared. `0xc8001000` then gives `0x80010000` in its low 32 bits, which is `0x10000` behind the two top bits of a 32-bit bus address; `0xd0000000` gives bit 32, `0x100000000`; `0xc8000000` gives 0, where the EL3 code would lie, a page the search does not cover; the page after `0xc8000001` is `0x1000`, also not covered, and not `0x10000`; a count of 4095 sets four bits of the page number, which is why the first page read `00` instead of the code in the section above while counts up to 255 changed nothing; and an entry at `0x2c000000` gives an address above `0x200000000`, the end of RAM, where the firmware stopped. Entries without bit 30 (alias 0 and 2) echo one byte value, so that bit takes part in a way this reading does not explain.
+3. That reading is **[U]** until an entry built in that form returns the fill. Check: a probe entry `0x40000000 | (page number << 8) | count` for a page of the probe block (for the block at `0x8000000`: `0x40800000`); the decode line must then name the address meant. If it does, the pagelist of this firmware needs entries of that form, and how the driver tells the two firmwares apart is the next question.
 
 ## Known faults in the patched code
 

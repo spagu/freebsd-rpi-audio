@@ -37,11 +37,12 @@
  
  #include <vm/vm.h>
  #include <vm/pmap.h>
-@@ -45,18 +49,50 @@
+@@ -45,18 +49,52 @@
  #include <vm/vm_page.h>
  #include <vm/vm_pager.h>
  #include <vm/vm_param.h>
 +#include <vm/vm_phys.h>
++#include <vm/vm_dumpset.h>
  
  #include <machine/bus.h>
  #include <machine/cpu.h>
@@ -59,8 +60,9 @@
 + * a transmit is taken as it is, its old contents kept for the receive that
 + * follows (see bulk_debug_floor_old()).  3 does all of 2, and every
 + * transmit sends the firmware page entries into the probe block in place
-+ * of its data (see bulk_probe_data()); leaving 3 frees that block.  Off
-+ * by default.
++ * of its data (see bulk_probe_data()), and the receive after it searches
++ * RAM for what came back (see bulk_probe_scan()); leaving 3 frees that
++ * block.  Off by default.
 + */
 +static SYSCTL_NODE(_hw, OID_AUTO, vchiq, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
 +    "VCHIQ");
@@ -89,7 +91,7 @@
  
  #include "vchiq_arm.h"
  #include "vchiq_2835.h"
-@@ -71,6 +107,135 @@
+@@ -71,6 +109,135 @@
   */
  #define VCHIQ_DMA_LOWADDR	0x3fffffff
  
@@ -225,7 +227,7 @@
  /* The data cache line of the ARM cores; the device tree may override it. */
  #if defined(__aarch64__)
  int g_cache_line_size = 64;
-@@ -95,6 +260,12 @@
+@@ -95,6 +262,12 @@
  /* BSD DMA */
  bus_dma_tag_t bcm_slots_dma_tag;
  bus_dmamap_t bcm_slots_dma_map;
@@ -238,7 +240,7 @@
  
  static char *g_fragments_base;
  static char *g_free_fragments;
-@@ -102,10 +273,23 @@
+@@ -102,10 +275,23 @@
  
  static DEFINE_SEMAPHORE(g_free_fragments_mutex);
  
@@ -262,7 +264,7 @@
  	void		*buf;
  	size_t		size;
  } BULKINFO_T;
-@@ -118,6 +302,32 @@
+@@ -118,6 +304,32 @@
  free_pagelist(BULKINFO_T *bi, int actual);
  
  static void
@@ -295,7 +297,7 @@
  vchiq_dmamap_cb(void *arg, bus_dma_segment_t *segs, int nseg, int err)
  {
  	bus_addr_t *addr;
-@@ -211,6 +421,30 @@
+@@ -211,6 +423,30 @@
  	*(char **)&g_fragments_base[i*g_fragment_size] = NULL;
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
@@ -326,7 +328,7 @@
  	if (vchiq_init_state(state, vchiq_slot_zero, 0/*slave*/) !=
  		VCHIQ_SUCCESS) {
  		err = -EINVAL;
-@@ -228,6 +462,8 @@
+@@ -228,6 +464,8 @@
     return 0;
  
  failed_vchiq_init:
@@ -335,7 +337,7 @@
  failed_init_slots:
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  failed_load:
-@@ -242,6 +478,8 @@
+@@ -242,6 +480,8 @@
  vchiq_platform_exit(VCHIQ_STATE_T *state)
  {
  
@@ -344,7 +346,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +523,913 @@
+@@ -285,6 +525,1042 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -495,8 +497,10 @@
 + * for a data page entry?  Every transmit gets page entries into the probe
 + * block, whose 32-bit words each hold their own physical address, in
 + * place of its data; the echo the receive after it gets back then names
-+ * the address the firmware read (see bulk_probe_rx()).  The firmware only
-+ * reads the block, and the receive takes the path of bulk_debug 2.
++ * the address the firmware read (see bulk_probe_rx()).  When the echo is
++ * not the fill, the pages of RAM that hold its bytes give that address
++ * (see bulk_probe_scan()).  The firmware only reads the block, and the
++ * receive takes the path of bulk_debug 2.
 + *
 + * The helpers between the two markers below use no kernel interface, so
 + * tests/bulk-probe-test.sh takes them out of the patch and runs them on
@@ -649,6 +653,61 @@
 +		}
 +	}
 +	d->found = d->agree >= 2 || (d->agree == 1 && d->words == 1);
++}
++
++/* One part of an echo to look for in RAM: its bytes in one page. */
++struct bulk_probe_needle {
++	unsigned int	at;	/* index in the echo of the first byte */
++	unsigned int	len;	/* bytes of the echo in this page, 0: none */
++	unsigned int	offset;	/* page offset of the first byte */
++	unsigned int	known;	/* of len, bytes known */
++	int		varied;	/* the known bytes hold two values or more */
++};
++
++/*
++ * The bytes of an echo of len bytes at page offset offset that lie in page
++ * part of the transfer (0 or 1; an echo is shorter than a page).  A part
++ * whose known bytes all hold one value says nothing: such runs are
++ * everywhere in RAM.
++ */
++static void
++bulk_probe_needle(const uint8_t *echo, const uint8_t *known,
++    unsigned int offset, unsigned int len, unsigned int part,
++    struct bulk_probe_needle *n)
++{
++	unsigned int first, i;
++	uint8_t v;
++
++	first = MIN(len, PAGE_SIZE - offset);
++	v = 0;
++	memset(n, 0, sizeof(*n));
++	n->at = part == 0 ? 0 : first;
++	n->len = part == 0 ? first : len - first;
++	n->offset = part == 0 ? offset : 0;
++	for (i = n->at; i < n->at + n->len; i++) {
++		if (!known[i])
++			continue;
++		if (n->known++ == 0)
++			v = echo[i];
++		else if (echo[i] != v)
++			n->varied = 1;
++	}
++}
++
++/*
++ * 1 when p, the bytes of a page from the page offset of the needle on,
++ * holds every known byte of that part of the echo.
++ */
++static int
++bulk_probe_match(const uint8_t *p, const uint8_t *echo, const uint8_t *known,
++    const struct bulk_probe_needle *n)
++{
++	unsigned int i;
++
++	for (i = 0; i < n->len; i++)
++		if (known[n->at + i] && p[i] != echo[n->at + i])
++			return (0);
++	return (1);
 +}
 +/* bulk probe helpers: end */
 +
@@ -814,10 +873,81 @@
 +	return (0);
 +}
 +
++/* Fewer known bytes of an echo in one page are not searched for. */
++#define	BULK_PROBE_SCAN_MIN	8
++/* The most matches bulk_probe_scan() prints for one page of an echo. */
++#define	BULK_PROBE_SCAN_HITS	16
++
++/*
++ * bulk_debug 3: where in RAM the bytes of an echo lie, which is where the
++ * firmware read them when the entry did not lead it to the fill.  The
++ * firmware reads a page at the offset of the pagelist, so every page of
++ * RAM is compared at that offset only, and the part of an echo that
++ * crosses into a second page at offset 0.  RAM is dump_avail: all of it
++ * at any address, with the kernel, without the ranges the firmware's
++ * tables reserve; a page the direct map does not hold is counted and not
++ * read.  One "entry -> phys" line per match, then the count.
++ */
++static void
++bulk_probe_scan(const uint8_t *echo, const uint8_t *known, uint32_t entry,
++    uint32_t means, unsigned int len)
++{
++	struct bulk_probe_needle n;
++	vm_paddr_t pa;
++	uintmax_t pages, unmapped;
++	unsigned int hits, i, part;
++
++	for (part = 0; part < 2; part++) {
++		bulk_probe_needle(echo, known, means & PAGE_MASK, len, part,
++		    &n);
++		if (n.len == 0)
++			continue;
++		if (n.known < BULK_PROBE_SCAN_MIN || !n.varied) {
++			printf("vchiq bulk: probe scan entry %#x page %u "
++			    "skipped: %u bytes known, %s\n", entry, part,
++			    n.known, n.known < BULK_PROBE_SCAN_MIN ?
++			    "too few" : "all of one value");
++			continue;
++		}
++		hits = 0;
++		pages = unmapped = 0;
++		for (i = 0; dump_avail[i + 1] != 0; i += 2) {
++			for (pa = round_page(dump_avail[i]);
++			    pa + PAGE_SIZE <= dump_avail[i + 1];
++			    pa += PAGE_SIZE) {
++				if (!PHYS_IN_DMAP(pa)) {
++					unmapped++;
++					continue;
++				}
++				pages++;
++				if (!bulk_probe_match((const uint8_t *)
++				    PHYS_TO_DMAP(pa) + n.offset, echo, known,
++				    &n) || ++hits > BULK_PROBE_SCAN_HITS)
++					continue;
++				printf("vchiq bulk: probe entry %#x page %u "
++				    "-> phys %#jx, %+jd bytes from what the "
++				    "entry means%s\n", entry, part,
++				    (uintmax_t)pa + n.offset,
++				    (intmax_t)(pa + n.offset) -
++				    (intmax_t)(means + n.at),
++				    pa >= bulk_probe_last.lo &&
++				    pa < bulk_probe_last.hi ?
++				    " (probe block)" : "");
++			}
++		}
++		printf("vchiq bulk: probe scan entry %#x page %u: %u matches "
++		    "of %u known bytes at page offset %#x in %ju pages of RAM "
++		    "up to %#jx (%ju more not in the direct map)\n", entry,
++		    part, hits, n.known, n.offset, pages,
++		    (uintmax_t)dump_avail[i - 1], unmapped);
++	}
++}
++
 +/*
 + * bulk_debug 3: the line that decodes the echo of the last probe transmit
 + * from the fragment buffer frag of the receive after it (NULL: it has
-+ * none).  The fragment lines themselves are printed by bulk_debug_rx().
++ * none), then the search of RAM for that echo (bulk_probe_scan()).  The
++ * fragment lines themselves are printed by bulk_debug_rx().
 + */
 +static void
 +bulk_probe_rx(PAGELIST_T *pagelist, const uint8_t *frag)
@@ -869,6 +999,7 @@
 +		    (uintmax_t)bulk_probe_last.lo,
 +		    (uintmax_t)(bulk_probe_last.hi - 1), d.agree, d.words,
 +		    d.same, d.known);
++	bulk_probe_scan(echo, known, entry, means, count);
 +}
 +
 +/*
@@ -1258,7 +1389,7 @@
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1446,17 @@
+@@ -301,11 +1577,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -1278,7 +1409,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +1468,17 @@
+@@ -317,8 +1599,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -1297,7 +1428,7 @@
  }
  
  void
-@@ -388,57 +1548,143 @@
+@@ -388,57 +1679,143 @@
   * Local functions
   */
  
@@ -1471,7 +1602,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +1695,99 @@
+@@ -449,72 +1826,99 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -1610,7 +1741,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +1797,8 @@
+@@ -524,8 +1928,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -1621,7 +1752,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +1809,65 @@
+@@ -536,25 +1940,65 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -1697,7 +1828,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +1892,34 @@
+@@ -579,6 +2023,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -1732,7 +1863,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +1943,12 @@
+@@ -602,7 +2074,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -1746,7 +1877,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +1961,24 @@
+@@ -615,16 +2092,24 @@
  		up(&g_free_fragments_sema);
  	}
  

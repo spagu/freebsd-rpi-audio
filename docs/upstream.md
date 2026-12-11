@@ -122,7 +122,7 @@ On `releng/15.2`: applies after 0001 to 0003. On `main`: six of 20 hunks of `vch
 | `free_pagelist`: `actual` limited to the pagelist length; tail fragment taken from the page where the data ends | No |
 | Pages of a transmit released too (`vm_page_unhold_pages`); no leak on the error paths of `create_pagelist` | No: main releases only for `type != PAGELIST_WRITE`, with `vm_page_unwire` |
 | Empty or over-size bulk refused (`EINVAL`) | No |
-| `hw.vchiq.bulk_debug` (levels 1 to 3), `hw.vchiq.bulk_probe_floor`, `hw.vchiq.bulk_probe_size`, `hw.vchiq.bulk_probe_page`, `hw.vchiq.bulk_probe_count`, `hw.vchiq.bulk_alias`, `hw.vchiq.bulk_lowaddr`, `hw.vchiq.bulk_floor`, `hw.vchiq.bulk_floor_uncached`, `hw.vchiq.firmware_memory` | No; all are for this project's tests, not for upstream |
+| `hw.vchiq.bulk_debug` (levels 1 to 3, with the search of RAM for the echo at 3), `hw.vchiq.bulk_probe_floor`, `hw.vchiq.bulk_probe_size`, `hw.vchiq.bulk_probe_page`, `hw.vchiq.bulk_probe_count`, `hw.vchiq.bulk_alias`, `hw.vchiq.bulk_lowaddr`, `hw.vchiq.bulk_floor`, `hw.vchiq.bulk_floor_uncached`, `hw.vchiq.firmware_memory` | No; all are for this project's tests, not for upstream |
 
 Remains: all of it. 0004 is a replacement of main's bulk path, not an addition: a rebase means choosing between main's long-address-space method and the bounce tag, and rewriting both functions; `vchi_bsd.h` and the 0-byte, tail and unhold fixes are independent and small. The Pi 4 result for 0004 is still open (see [background.md](background.md)), so no part of it is described here as working there.
 
