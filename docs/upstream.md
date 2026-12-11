@@ -72,7 +72,7 @@ On `releng/15.2`: applies, nothing of it is there (the port is not in 15.2). On 
 | `brcm,bcm2836-vchiq` compatible string | No: main has `bcm2835`, `bcm2711` (with `LONG_BULK_SPACE`) only |
 | Attach: `vchiq_init()` result checked, interrupt set up after the softc, one error path that releases what was taken | No: main ignores the `vchiq_init()` result and leaves the interrupt and resources on early errors |
 | `bulk->remote_data` read from the message as `unsigned int` then `uintptr_t` | No: main reads `((int *)header->data)[0]`, which sign-extends on arm64 (matters only for a bus address with bit 31 set) **[R]** |
-| Bulk on the Pi 4 | Different method: main hard-codes the "long address space" for `brcm,bcm2711-vchiq` (page address in the pagelist, shift 4, runs of 0x100); 0001 and 0004 keep the 0xC0000000 bus window and bounce pages below 1 GiB. Whether main's method works on the Pi 4 was not measured here **[U]** |
+| Bulk on the Pi 4 | Different method: main hard-codes the "long address space" for `brcm,bcm2711-vchiq` (page address in the pagelist, shift 4, runs of 0x100); 0004 writes the same entry form for that string (page number shifted left by 8, runs of 256) but keeps the 0xC0000000 window in the top two bits and bounces pages above 1 GiB; that passes on the Pi 4, 611 of 612 cases **[M]**. Main's own code was not run here **[U]** |
 
 Remains of 0001 after a rebase onto main: the `kmod.c` items (doorbell guard, attach error path, `bcm2836` string), the pagelist alignment, the low-GiB tag limit (moot if 0004 stays), the static assert and the unsigned read of `remote_data`. The rest of the patch would be dropped. Rebase work: `vchiq_core.c` and `vchiq_arm.c` hunks drop out, `vchiq_2835_arm.c` and `vchiq_kmod.c` hunks must be rewritten against main's code.
 
@@ -122,7 +122,7 @@ On `releng/15.2`: applies after 0001 to 0003. On `main`: six of 20 hunks of `vch
 | `free_pagelist`: `actual` limited to the pagelist length; tail fragment taken from the page where the data ends | No |
 | Pages of a transmit released too (`vm_page_unhold_pages`); no leak on the error paths of `create_pagelist` | No: main releases only for `type != PAGELIST_WRITE`, with `vm_page_unwire` |
 | Empty or over-size bulk refused (`EINVAL`) | No |
-| `hw.vchiq.bulk_debug` (levels 1 to 3, with the search of RAM for the echo at 3), `hw.vchiq.bulk_probe_floor`, `hw.vchiq.bulk_probe_size`, `hw.vchiq.bulk_probe_page`, `hw.vchiq.bulk_probe_count`, `hw.vchiq.bulk_probe_form`, `hw.vchiq.bulk_alias`, `hw.vchiq.bulk_lowaddr`, `hw.vchiq.bulk_floor`, `hw.vchiq.bulk_floor_uncached`, `hw.vchiq.firmware_memory` | No; all are for this project's tests, not for upstream |
+| `hw.vchiq.bulk_debug` (levels 1 to 3, with the search of RAM for the echo at 3), `hw.vchiq.bulk_probe_floor`, `hw.vchiq.bulk_probe_size`, `hw.vchiq.bulk_probe_page`, `hw.vchiq.bulk_probe_count`, `hw.vchiq.bulk_probe_form`, `hw.vchiq.bulk_form`, `hw.vchiq.bulk_alias`, `hw.vchiq.bulk_lowaddr`, `hw.vchiq.bulk_floor`, `hw.vchiq.bulk_floor_uncached`, `hw.vchiq.firmware_memory` | No; all are for this project's tests, not for upstream |
 
 Remains: all of it. 0004 is a replacement of main's bulk path, not an addition: a rebase means choosing between main's long-address-space method and the bounce tag, and rewriting both functions; `vchi_bsd.h` and the 0-byte, tail and unhold fixes are independent and small. The Pi 4 result for 0004 is still open (see [background.md](background.md)), so no part of it is described here as working there.
 

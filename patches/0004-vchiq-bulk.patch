@@ -37,7 +37,7 @@
  
  #include <vm/vm.h>
  #include <vm/pmap.h>
-@@ -45,18 +49,52 @@
+@@ -45,18 +49,68 @@
  #include <vm/vm_page.h>
  #include <vm/vm_pager.h>
  #include <vm/vm_param.h>
@@ -84,6 +84,22 @@
 +    &vchiq_bulk_alias, 0,
 +    "Test only: top two bits of bulk data bus addresses (-1 keeps them)");
 +
++/*
++ * The form of the page entries of a pagelist (see bulk_entry()): 0, the
++ * bus address of the page with the count in its low 12 bits, or 1, the
++ * page number above a count of 8 bits.  The firmware of the BCM2711 reads
++ * form 1, the others form 0; vchiq_kmod.c sets it from the compatible
++ * string of the device tree node before vchiq_init().
++ *
++ * hw.vchiq.bulk_form: test only.  0 or 1 replaces that form for every
++ * bulk; -1, the default, keeps it.  Read for each bulk.
++ */
++int g_bulk_entry_form;
++static int vchiq_bulk_form = -1;
++SYSCTL_INT(_hw_vchiq, OID_AUTO, bulk_form, CTLFLAG_RWTUN,
++    &vchiq_bulk_form, 0,
++    "Test only: form of bulk page entries (-1: by the device tree)");
++
  #define TOTAL_SLOTS (VCHIQ_SLOT_ZERO_SLOTS + 2 * 32)
  
  #define VCHIQ_DOORBELL_IRQ IRQ_ARM_DOORBELL_0
@@ -91,7 +107,7 @@
  
  #include "vchiq_arm.h"
  #include "vchiq_2835.h"
-@@ -71,6 +109,143 @@
+@@ -71,6 +125,143 @@
   */
  #define VCHIQ_DMA_LOWADDR	0x3fffffff
  
@@ -148,7 +164,7 @@
 + * entry that would name a page outside the block refuses the transmit.
 + * form is how an entry is built, read for every transmit: 0 as the normal
 + * path builds it, 1 with the page number above a count of 8 bits (see
-+ * bulk_probe_entry()); count then goes up to 255.
++ * bulk_entry()); count then goes up to 255.
 + */
 +#define	BULK_PROBE_DEFAULT	(64UL * 1024 * 1024)
 +#define	BULK_PROBE_MIN		(1UL * 1024 * 1024)
@@ -235,7 +251,7 @@
  /* The data cache line of the ARM cores; the device tree may override it. */
  #if defined(__aarch64__)
  int g_cache_line_size = 64;
-@@ -95,6 +270,12 @@
+@@ -95,6 +286,12 @@
  /* BSD DMA */
  bus_dma_tag_t bcm_slots_dma_tag;
  bus_dmamap_t bcm_slots_dma_map;
@@ -248,7 +264,7 @@
  
  static char *g_fragments_base;
  static char *g_free_fragments;
-@@ -102,10 +283,23 @@
+@@ -102,10 +299,24 @@
  
  static DEFINE_SEMAPHORE(g_free_fragments_mutex);
  
@@ -269,10 +285,11 @@
 +	vm_size_t	floor_pagelist_size;	/* 0: pagelist from busdma */
 +	bool		floor_data_uncached;
 +	bool		probe;		/* data entries into the probe block */
++	int		form;		/* of the data entries, see bulk_entry() */
  	void		*buf;
  	size_t		size;
  } BULKINFO_T;
-@@ -118,6 +312,32 @@
+@@ -118,6 +329,32 @@
  free_pagelist(BULKINFO_T *bi, int actual);
  
  static void
@@ -305,7 +322,7 @@
  vchiq_dmamap_cb(void *arg, bus_dma_segment_t *segs, int nseg, int err)
  {
  	bus_addr_t *addr;
-@@ -211,6 +431,30 @@
+@@ -211,6 +448,30 @@
  	*(char **)&g_fragments_base[i*g_fragment_size] = NULL;
  	_sema_init(&g_free_fragments_sema, MAX_FRAGMENTS);
  
@@ -336,7 +353,7 @@
  	if (vchiq_init_state(state, vchiq_slot_zero, 0/*slave*/) !=
  		VCHIQ_SUCCESS) {
  		err = -EINVAL;
-@@ -228,6 +472,8 @@
+@@ -228,6 +489,8 @@
     return 0;
  
  failed_vchiq_init:
@@ -345,7 +362,7 @@
  failed_init_slots:
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  failed_load:
-@@ -242,6 +488,8 @@
+@@ -242,6 +505,8 @@
  vchiq_platform_exit(VCHIQ_STATE_T *state)
  {
  
@@ -354,7 +371,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +533,1098 @@
+@@ -285,6 +550,1154 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -435,6 +452,106 @@
 +	}
 +}
 +
++/* The form of the data entries of a bulk queued now. */
++static int
++bulk_form(void)
++{
++	return (vchiq_bulk_form == 0 || vchiq_bulk_form == 1 ?
++	    vchiq_bulk_form : g_bulk_entry_form);
++}
++
++/*
++ * The helpers between the two markers below, here and further down, use
++ * no kernel interface, so tests/bulk-probe-test.sh takes them out of the
++ * patch and runs them on the host.  Keep them so.
++ */
++
++/* bulk probe helpers: begin */
++/* The most pages one entry of a form names: its count field plus 1. */
++static unsigned int
++bulk_entry_run(int form)
++{
++	return (form == 1 ? 256 : PAGE_SIZE);
++}
++
++/*
++ * The entry for the page at bus address bus and count more pages after
++ * it.  Form 0 is the address with the count in its low 12 bits.  Form 1 keeps the top two bits of the address,
++ * puts the page number of its low 30 bits above the low 8 bits and the
++ * count into those 8.
++ */
++static uint32_t
++bulk_entry(uint32_t bus, unsigned int count, int form)
++{
++	if (form != 1)
++		return (bus + count);
++	return ((bus & 0xc0000000) | (bus & 0x3fffffff) >> PAGE_SHIFT << 8 |
++	    count);
++}
++
++/*
++ * What an entry of a form names: returns the address of its first page
++ * without the top two bits, and in pages how many pages it covers.
++ */
++static uint64_t
++bulk_entry_page(uint32_t raw, int form, unsigned int *pages)
++{
++	if (form != 1) {
++		*pages = (raw & PAGE_MASK) + 1;
++		return (raw & ~PAGE_MASK & 0x3fffffff);
++	}
++	*pages = (raw & 0xff) + 1;
++	return ((uint64_t)((raw & 0x3fffff00) >> 8) << PAGE_SHIFT);
++}
++
++/* The entries of a pagelist while its pages are added one by one. */
++struct bulk_entries {
++	uint32_t	*addrs;
++	unsigned int	count;		/* entries written */
++	uint32_t	base;		/* first page of the open entry */
++	unsigned int	run;		/* its pages so far, 0: none open */
++	int		form;
++};
++
++static void
++bulk_entries_init(struct bulk_entries *s, uint32_t *addrs, int form)
++{
++	s->addrs = addrs;
++	s->count = 0;
++	s->base = 0;
++	s->run = 0;
++	s->form = form;
++}
++
++/* Writes the open entry, if any; returns the number of entries. */
++static unsigned int
++bulk_entries_end(struct bulk_entries *s)
++{
++	if (s->run != 0)
++		s->addrs[s->count++] = bulk_entry(s->base, s->run - 1,
++		    s->form);
++	s->run = 0;
++	return (s->count);
++}
++
++/*
++ * Adds the page at bus address bus: to the open entry when it follows the
++ * last page of that entry and the count field has room, else to a new one.
++ */
++static void
++bulk_entries_page(struct bulk_entries *s, uint32_t bus)
++{
++	if (s->run != 0 && s->run < bulk_entry_run(s->form) &&
++	    bus == s->base + s->run * PAGE_SIZE) {
++		s->run++;
++		return;
++	}
++	bulk_entries_end(s);
++	s->base = bus;
++	s->run = 1;
++}
++/* bulk probe helpers: end */
++
 +static void
 +bulk_debug_floor_old(const char *kva, size_t count, vm_paddr_t pa);
 +static void
@@ -456,8 +573,9 @@
 +    vm_page_t *pages, unsigned int num_pages, vm_offset_t offset,
 +    size_t count, unsigned short type)
 +{
++	struct bulk_entries ent;
 +	vm_paddr_t pa;
-+	unsigned int e, i, n;
++	unsigned int i;
 +	bool debug, uncached;
 +
 +	debug = vchiq_bulk_debug >= 2;
@@ -475,12 +593,11 @@
 +	bulk_floor_copy(pages, offset, bi->floor_data + offset, count, false);
 +	if (debug && type == PAGELIST_WRITE)
 +		bulk_debug_floor_new(bi->floor_data + offset, count);
-+	/* One entry stands for at most PAGE_SIZE contiguous pages. */
-+	for (e = 0, i = 0; i < num_pages; e++, i += n) {
-+		n = MIN(num_pages - i, PAGE_SIZE);
-+		pagelist->addrs[e] = (uint32_t)bulk_data_bus(pa + ptoa(i),
-+		    vchiq_bulk_alias) + n - 1;
-+	}
++	bulk_entries_init(&ent, pagelist->addrs, bi->form);
++	for (i = 0; i < num_pages; i++)
++		bulk_entries_page(&ent, (uint32_t)bulk_data_bus(pa + ptoa(i),
++		    vchiq_bulk_alias));
++	bulk_entries_end(&ent);
 +	return (0);
 +}
 +
@@ -509,10 +626,6 @@
 + * not the fill, the pages of RAM that hold its bytes give that address
 + * (see bulk_probe_scan()).  The firmware only reads the block, and the
 + * receive takes the path of bulk_debug 2.
-+ *
-+ * The helpers between the two markers below use no kernel interface, so
-+ * tests/bulk-probe-test.sh takes them out of the patch and runs them on
-+ * the host.  Keep them so.
 + */
 +
 +/* bulk probe helpers: begin */
@@ -554,48 +667,10 @@
 +	return ((uint8_t)((a & ~3u) >> (8 * (a & 3))));
 +}
 +
-+/* The most pages one entry of a form names: its count field plus 1. */
-+static unsigned int
-+bulk_probe_run(int form)
-+{
-+	return (form == 1 ? 256 : PAGE_SIZE);
-+}
-+
-+/*
-+ * The entry for the page at bus address bus and count more pages after
-+ * it.  Form 0 is the one the normal path writes: the address with the
-+ * count in its low 12 bits.  Form 1 keeps the top two bits of the address,
-+ * puts the page number of its low 30 bits above the low 8 bits and the
-+ * count into those 8.
-+ */
-+static uint32_t
-+bulk_probe_entry(uint32_t bus, unsigned int count, int form)
-+{
-+	if (form != 1)
-+		return (bus + count);
-+	return ((bus & 0xc0000000) | (bus & 0x3fffffff) >> PAGE_SHIFT << 8 |
-+	    count);
-+}
-+
-+/*
-+ * What an entry of a form names: returns the address of its first page
-+ * without the top two bits, and in pages how many pages it covers.
-+ */
-+static uint64_t
-+bulk_probe_entry_page(uint32_t raw, int form, unsigned int *pages)
-+{
-+	if (form != 1) {
-+		*pages = (raw & PAGE_MASK) + 1;
-+		return (raw & ~PAGE_MASK & 0x3fffffff);
-+	}
-+	*pages = (raw & 0xff) + 1;
-+	return ((uint64_t)((raw & 0x3fffff00) >> 8) << PAGE_SHIFT);
-+}
-+
 +/*
 + * The page entries of a probe transmit of num_pages pages, into a block of
 + * block_pages pages whose first page has the bus address bus0, in the form
-+ * form (see bulk_probe_entry()).  The first entry names block page page
++ * form (see bulk_entry()).  The first entry names block page page
 + * with low in its count field (-1: the number of pages that follow it, up
 + * to num_pages); the pages of the transfer it does not cover follow it in
 + * the block, in entries of the same form with their own count.  Returns
@@ -608,17 +683,17 @@
 +{
 +	unsigned int e, first, n, next, run;
 +
-+	run = bulk_probe_run(form);
++	run = bulk_entry_run(form);
 +	if (form < 0 || form > 1 || low < -1 || low >= (int)run ||
 +	    num_pages == 0)
 +		return (0);
 +	first = low < 0 ? MIN(num_pages, run) : (unsigned int)low + 1;
 +	if (page >= block_pages || block_pages - page < MAX(first, num_pages))
 +		return (0);
-+	addrs[0] = bulk_probe_entry(bus0 + page * PAGE_SIZE, first - 1, form);
++	addrs[0] = bulk_entry(bus0 + page * PAGE_SIZE, first - 1, form);
 +	for (e = 1, next = first; next < num_pages; e++, next += n) {
 +		n = MIN(num_pages - next, run);
-+		addrs[e] = bulk_probe_entry(bus0 + (page + next) * PAGE_SIZE,
++		addrs[e] = bulk_entry(bus0 + (page + next) * PAGE_SIZE,
 +		    n - 1, form);
 +	}
 +	return (e);
@@ -780,7 +855,6 @@
 +/* The last transmit, for the receive after it; count 0: not a probe. */
 +static struct {
 +	uint32_t	entry;		/* addrs[0] as sent */
-+	int		form;		/* hw.vchiq.bulk_probe_form of it */
 +	uint32_t	means;		/* address of byte 0 the entry names */
 +	vm_paddr_t	lo, hi;		/* the filled range */
 +	size_t		count;
@@ -875,7 +949,7 @@
 +	bulk_probe.busy++;
 +	bi->probe = true;
 +	bulk_probe_last.entry = pagelist->addrs[0];
-+	bulk_probe_last.form = form;
++	bi->form = form;
 +	bulk_probe_last.means = (uint32_t)(bulk_probe.pa + ptoa(page) + offset);
 +	bulk_probe_last.lo = bulk_probe.pa;
 +	bulk_probe_last.hi = bulk_probe.pa + bulk_probe.size;
@@ -1060,10 +1134,9 @@
 +/*
 + * The data pages of a bulk lie below VCHIQ_DMA_LOWADDR, so the low 30
 + * bits of a bus address are the ARM physical address whatever window the
-+ * top two bits (hw.vchiq.bulk_alias) select.  Only a probe transmit has
-+ * entries of another form than 0 (hw.vchiq.bulk_probe_form).
++ * top two bits (hw.vchiq.bulk_alias) select.  The form of the entries of
++ * a bulk is bi->form.
 + */
-+#define	BULK_DEBUG_FORM(bi)	((bi)->probe ? bulk_probe_last.form : 0)
 +
 +/* The most page entries bulk_debug_print() prints for one bulk. */
 +#define	BULK_DEBUG_ENTRIES	16
@@ -1108,12 +1181,12 @@
 +		printf("vchiq bulk:   hw.vchiq.bulk_debug 3: data entries of "
 +		    "form %d name the probe block phys %#jx..%#jx, not the "
 +		    "user data; \"bounced\" below counts those pages\n",
-+		    bulk_probe_last.form, (uintmax_t)bulk_probe_last.lo,
++		    bi->form, (uintmax_t)bulk_probe_last.lo,
 +		    (uintmax_t)(bulk_probe_last.hi - 1));
 +	page = 0;
 +	for (e = 0; page < num_pages && e < BULK_DEBUG_ENTRIES; e++) {
 +		raw = pagelist->addrs[e];
-+		phys = bulk_probe_entry_page(raw, BULK_DEBUG_FORM(bi), &n);
++		phys = bulk_entry_page(raw, bi->form, &n);
 +		n = MIN(n, num_pages - page);
 +		bounced = 0;
 +		for (i = 0; i < n; i++)
@@ -1268,14 +1341,14 @@
 +
 +/*
 + * The bytes the first data page holds at pa, with its head offset.  form
-+ * is that of the entries (BULK_DEBUG_FORM()).
++ * is that of the entries.
 + */
 +static unsigned int
 +bulk_debug_head(PAGELIST_T *pagelist, int form, vm_paddr_t *pa)
 +{
 +	unsigned int n;
 +
-+	*pa = bulk_probe_entry_page(pagelist->addrs[0], form, &n) +
++	*pa = bulk_entry_page(pagelist->addrs[0], form, &n) +
 +	    pagelist->offset;
 +	return (MIN(BULK_DEBUG_BYTES,
 +	    MIN(pagelist->length, PAGE_SIZE - pagelist->offset)));
@@ -1287,7 +1360,7 @@
 +{
 +	vm_paddr_t pa;
 +
-+	bulk_debug_tx_len = bulk_debug_head(bi->pagelist, BULK_DEBUG_FORM(bi),
++	bulk_debug_tx_len = bulk_debug_head(bi->pagelist, bi->form,
 +	    &pa);
 +	bulk_debug_tx_pa = trunc_page(pa);
 +	bulk_debug_tx_user = VM_PAGE_TO_PHYS(PAGELIST_PAGES(bi->pagelist,
@@ -1432,7 +1505,7 @@
 +	printf("vchiq bulk: rx pagelist now length %u type %u offset %u "
 +	    "addrs[0] %#x\n", pagelist->length, pagelist->type,
 +	    pagelist->offset, pagelist->addrs[0]);
-+	n = bulk_debug_head(pagelist, 0, &pa);
++	n = bulk_debug_head(pagelist, bi->form, &pa);
 +	bounced = trunc_page(pa) != VM_PAGE_TO_PHYS(pages[0]);
 +	bulk_debug_dump("at done", pa, n, bounced);
 +	DELAY(BULK_DEBUG_WAIT_US);
@@ -1453,7 +1526,7 @@
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1641,17 @@
+@@ -301,11 +1714,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -1473,7 +1546,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +1663,17 @@
+@@ -317,8 +1736,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -1492,7 +1565,7 @@
  }
  
  void
-@@ -388,57 +1743,143 @@
+@@ -388,57 +1816,134 @@
   * Local functions
   */
  
@@ -1505,6 +1578,7 @@
 +	unsigned int	num_pages;
 +	vm_offset_t	offset;
 +	int		alias;		/* hw.vchiq.bulk_alias */
++	int		form;		/* see bulk_entry() */
 +	int		error;
 +};
 +
@@ -1524,8 +1598,8 @@
 -	vm_page_unwire(pp, PQ_INACTIVE);
 -}
 +	struct pagelist_load *pl;
-+	bus_addr_t addr, base, next;
-+	int addridx, i, run;
++	struct bulk_entries ent;
++	int i;
 +
 +	pl = arg;
 +	if (err != 0) {
@@ -1550,9 +1624,7 @@
 -** dma_map_single, but it isn't a multi-platform driver and it benefits
 -** from increased speed as a result.
 -*/
-+	addridx = 0;
-+	base = next = 0;
-+	run = 0;
++	bulk_entries_init(&ent, pl->addrs, pl->form);
 +	for (i = 0; i < nseg; i++) {
 +		/*
 +		 * busdma bounces what lies above the tag's lowaddr; check it
@@ -1564,19 +1636,10 @@
 +			pl->error = EFBIG;
 +			return;
 +		}
-+		addr = bulk_data_bus(trunc_page(segs[i].ds_addr), pl->alias);
-+		if (i > 0 && addr == next && run < PAGE_SIZE - 1) {
-+			next += PAGE_SIZE;
-+			run++;
-+			continue;
-+		}
-+		if (i > 0)
-+			pl->addrs[addridx++] = (uint32_t)base + run;
-+		base = addr;
-+		next = addr + PAGE_SIZE;
-+		run = 0;
++		bulk_entries_page(&ent, (uint32_t)bulk_data_bus(
++		    trunc_page(segs[i].ds_addr), pl->alias));
 +	}
-+	pl->addrs[addridx] = (uint32_t)base + run;
++	bulk_entries_end(&ent);
 +	pl->error = 0;
 +}
  
@@ -1626,6 +1689,7 @@
 +	bi->floor_data = NULL;
 +	bi->floor_pagelist_size = 0;
 +	bi->probe = false;
++	bi->form = bulk_form();
  	bi->buf = buf;
  	bi->size = count;
  
@@ -1666,7 +1730,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +1890,99 @@
+@@ -449,72 +1954,100 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -1732,6 +1796,8 @@
 -	pagelist->length = count;
 -	pagelist->type = type;
 -	pagelist->offset = offset;
+-
+-	/* Group the pages into runs of contiguous pages */
 +	/* bulk_debug 3: a transmit names the probe block, see above. */
 +	if (type == PAGELIST_WRITE && vchiq_bulk_debug == 3) {
 +		err = bulk_probe_data(bi, pagelist, num_pages, offset, count);
@@ -1742,31 +1808,11 @@
 +		goto have_data;
 +	}
  
--	/* Group the pages into runs of contiguous pages */
-+	if (floor != 0) {
-+		err = bulk_floor_data(bi, floor, pagelist, pages, num_pages,
-+		    offset, count, type);
-+		if (err != 0) {
-+			vchiq_log_error(vchiq_core_log_level,
-+			    "no bulk data memory above hw.vchiq.bulk_floor");
-+			err = -ENOMEM;
-+			goto failed_map;
-+		}
-+		goto have_data;
-+	}
- 
 -	base_addr = (void *)PHYS_TO_VCBUS(VM_PAGE_TO_PHYS(pages[0]));
 -	next_addr = base_addr + PAGE_SIZE;
 -	addridx = 0;
 -	run = 0;
-+	err = bus_dmamap_create(g_data_dma_tag, 0, &bi->data_dma_map);
-+	if (err != 0) {
-+		vchiq_log_error(vchiq_core_log_level,
-+		    "cannot create DMA map for bulk data");
-+		err = -ENOMEM;
-+		goto failed_map;
-+	}
- 
+-
 -	for (i = 1; i < num_pages; i++) {
 -		addr = (void *)PHYS_TO_VCBUS(VM_PAGE_TO_PHYS(pages[i]));
 -		if ((addr == next_addr) && (run < (PAGE_SIZE - 1))) {
@@ -1778,11 +1824,33 @@
 -			base_addr = addr;
 -			next_addr = addr + PAGE_SIZE;
 -			run = 0;
--		}
++	if (floor != 0) {
++		err = bulk_floor_data(bi, floor, pagelist, pages, num_pages,
++		    offset, count, type);
++		if (err != 0) {
++			vchiq_log_error(vchiq_core_log_level,
++			    "no bulk data memory above hw.vchiq.bulk_floor");
++			err = -ENOMEM;
++			goto failed_map;
+ 		}
++		goto have_data;
+ 	}
+ 
+-	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
+-	addridx++;
++	err = bus_dmamap_create(g_data_dma_tag, 0, &bi->data_dma_map);
++	if (err != 0) {
++		vchiq_log_error(vchiq_core_log_level,
++		    "cannot create DMA map for bulk data");
++		err = -ENOMEM;
++		goto failed_map;
++	}
++
 +	pl.addrs = pagelist->addrs;
 +	pl.num_pages = num_pages;
 +	pl.offset = offset;
 +	pl.alias = vchiq_bulk_alias;
++	pl.form = bi->form;
 +	pl.error = EINVAL;
 +	mem = memdesc_vmpages(pages, count, offset);
 +	err = bus_dmamap_load_mem(g_data_dma_tag, bi->data_dma_map, &mem,
@@ -1794,10 +1862,8 @@
 +		    "cannot load DMA map for bulk data (%d)", err);
 +		err = -ENOMEM;
 +		goto failed_data_load;
- 	}
- 
--	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
--	addridx++;
++	}
++
 +have_data:
 +	pagelist->length = count;
 +	pagelist->type = type;
@@ -1805,7 +1871,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +1992,8 @@
+@@ -524,8 +2057,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -1816,7 +1882,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +2004,65 @@
+@@ -536,25 +2069,65 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -1892,7 +1958,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +2087,34 @@
+@@ -579,6 +2152,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -1927,7 +1993,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +2138,12 @@
+@@ -602,7 +2203,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -1941,7 +2007,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +2156,24 @@
+@@ -615,16 +2221,24 @@
  		up(&g_free_fragments_sema);
  	}
  
@@ -1991,3 +2057,23 @@
  			bulk->remote_size = 0;
  			queue->remote_insert++;
  		}
+--- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
++++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kmod.c
+@@ -103,6 +103,7 @@
+ 
+ extern VCHIQ_STATE_T g_state;
+ extern int g_cache_line_size;
++extern int g_bulk_entry_form;
+ 
+ static void
+ bcm_vchiq_intr(void *arg)
+@@ -193,6 +194,9 @@
+ 	node = ofw_bus_get_node(dev);
+ 	if ((OF_getencprop(node, "cache-line-size", &cell, sizeof(cell))) > 0)
+ 		g_cache_line_size = cell;
++	/* The firmware of the BCM2711 reads another form of page entry. */
++	g_bulk_entry_form = ofw_bus_is_compatible(dev, "brcm,bcm2711-vchiq") ?
++	    1 : 0;
+ 
+ 	vchiq_core_initialize();
+ 

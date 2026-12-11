@@ -149,6 +149,19 @@ Default \-1, which keeps the bus address the driver computes.
 A value from 0 to 3 replaces the top two bits of the bus address of every
 bulk data page with it (3 is the 0xC0000000 window the driver uses).
 It is read for every bulk, so it can be changed between bulks.
+.It Va hw.vchiq.bulk_form
+Test only.
+Default \-1, which keeps the form of the page entries of a bulk that the
+driver takes from its device tree node: with the compatible string
+.Dq brcm,bcm2711-vchiq
+(Pi 4) an entry is the top two bits of the bus address of a page, the page
+number shifted left by 8, and the number of pages that follow in the low
+8 bits; with any other string it is the bus address with that number in the
+low 12 bits.
+0 selects the second form and 1 the first for every bulk.
+With the form a board's firmware does not read, the firmware reads and
+writes other memory than the pages of the transfer.
+It is read for every bulk.
 .It Va hw.vchiq.bulk_lowaddr
 Test only; read-only, read from the loader environment when the module is
 loaded.
@@ -298,6 +311,7 @@ Removing it takes a reboot.
 .Sh LOADER TUNABLES
 .Va hw.vchiq.bulk_debug ,
 .Va hw.vchiq.bulk_alias ,
+.Va hw.vchiq.bulk_form ,
 .Va hw.vchiq.bulk_lowaddr ,
 .Va hw.vchiq.bulk_floor ,
 .Va hw.vchiq.bulk_floor_uncached ,
@@ -363,7 +377,7 @@ find it only after
 .Ic make install
 has put it in
 .Pa /boot/modules .
-Bulk transfers have been built but are not used by
-.Xr bcm2835_audio 4 ,
-and work on the Zero 2 W only;
-on the Pi 4 no receive has returned the transmitted data.
+Bulk transfers are not used by
+.Xr bcm2835_audio 4 .
+On the Pi 4 one receive of 612 test transfers returned the old contents of
+its buffer; the cause is not known.

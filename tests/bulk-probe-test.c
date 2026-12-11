@@ -155,46 +155,6 @@ testEntries(void)
 	    a[1] == bus0 + 4096 * PAGE_SIZE + 903);
 }
 
-/* Form 1: top two bits, page number above the low 8 bits, count in them. */
-static void
-testEntriesForm1(void)
-{
-	uint32_t a[600], bus0 = 0x40000000u | 0x8000000u;
-	uint64_t phys;
-	unsigned int n, pages;
-
-	n = bulk_probe_entries(bus0, 16384, 0, -1, 1, 1, a);
-	check("form 1: block at 0x8000000 behind bit 30 gives 0x40800000",
-	    n == 1 && a[0] == 0x40800000u);
-	n = bulk_probe_entries(0xc8000000u, 16384, 1, -1, 2, 1, a);
-	check("form 1: page 1, 2 pages, both top bits", n == 1 &&
-	    a[0] == 0xc0800101u);
-	n = bulk_probe_entries(0x08000000u, 16384, 0, 0, 2, 1, a);
-	check("form 1: count 0, 2 pages, no top bit", n == 2 &&
-	    a[0] == 0x00800000u && a[1] == 0x00800100u);
-	n = bulk_probe_entries(0x88000000u, 16384, 3, 255, 1, 1, a);
-	check("form 1: count 255, bit 31", n == 1 && a[0] == 0x808003ffu);
-	check("form 1: count 256 refused",
-	    bulk_probe_entries(bus0, 16384, 0, 256, 1, 1, a) == 0);
-	n = bulk_probe_entries(bus0, 16384, 0, -1, 600, 1, a);
-	check("form 1: 600 pages in runs of 256, 256 and 88", n == 3 &&
-	    a[0] == 0x408000ffu && a[1] == 0x408100ffu &&
-	    a[2] == 0x40820057u);
-	check("form 2 refused",
-	    bulk_probe_entries(bus0, 16384, 0, -1, 1, 2, a) == 0);
-	check("form -1 refused",
-	    bulk_probe_entries(bus0, 16384, 0, -1, 1, -1, a) == 0);
-	phys = bulk_probe_entry_page(0xc0800101u, 1, &pages);
-	check("form 1: entry 0xc0800101 names 2 pages at 0x8001000",
-	    phys == 0x8001000u && pages == 2);
-	phys = bulk_probe_entry_page(0x7fffffffu, 1, &pages);
-	check("form 1: the page number takes 22 bits",
-	    phys == 0x3fffff000ull && pages == 256);
-	phys = bulk_probe_entry_page(0xc8001005u, 0, &pages);
-	check("form 0: entry 0xc8001005 names 6 pages at 0x8001000",
-	    phys == 0x8001000u && pages == 6);
-}
-
 /* A receive whose echo is what the entry means passes. */
 static void
 testDecodeRight(void)
@@ -290,6 +250,7 @@ testDecodeEdges(void)
 }
 
 #include "bulk-probe-test-scan.c"
+#include "bulk-probe-test-entries.c"
 
 int
 main(void)
@@ -298,6 +259,7 @@ main(void)
 	testFill();
 	testEntries();
 	testEntriesForm1();
+	testPagelistEntries();
 	testDecodeRight();
 	testDecodeElsewhere();
 	testDecodeNone();
