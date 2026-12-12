@@ -7,6 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Added
 - Builds against FreeBSD 15.2 as well as 15.1 (build VM, aarch64: `make all` gives the four modules with `-Werror` against the kernel sources of each release; not loaded on a board under 15.2 yet). `tools/prepare-src.sh` applies `patches/compat/*.patch` first, each only to a tree it applies to: `compat/0001-audio-release-15.2.patch` brings `bcm2835_audio_release()` of 15.2 back to the 15.1 form, so `0003-vchiq-detach.patch` applies unchanged and the patched function is the same on both releases. `driver/vchiq/Makefile` lists `vnode_if.h`, which `sys/mount.h` of 15.2 pulls in. Host test: three new cases in `tests/prepare-src-test.sh` (14 of 14).
 
+### Documentation
+- `docs/background.md`: Pi 2 Model B v1.1 on the stock armv7 kernel: `pcm0` attaches without these modules, the first tones after a boot end early with `EAGAIN`, later ones play.
+
 ## [0.2.0] - 2026-12-12
 
 Two modules of our own code next to the VCHIQ pair: `bcm2835_i2s` (PCM/I2S with DMA, issue #1) and `bcm2835_pwmaudio` (Pi 3 B jack through PWM and DMA, without the firmware, issue #2). Both are measured on the Pi 3 B only and neither has been listened to. `vchiq`, `bcm2835_audio` and the patches are those of 0.1.0. What was run: `docs/test-matrix.md`.
