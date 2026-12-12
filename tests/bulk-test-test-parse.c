@@ -26,6 +26,18 @@ parse(struct BulkOptions *o, char *err, const char *a, const char *b,
 	return (bulkParseArgs(argc, argv, o, err, 128));
 }
 
+/* Four arguments, two options. */
+static int
+parseFour(struct BulkOptions *o, char *err, const char *a, const char *b,
+    const char *c, const char *d)
+{
+	char *argv[6] = { (char *)"bulk-test", (char *)a, (char *)b,
+	    (char *)c, (char *)d, NULL };
+
+	err[0] = '\0';
+	return (bulkParseArgs(5, argv, o, err, 128));
+}
+
 void
 testParse(void)
 {
@@ -68,6 +80,27 @@ testParse(void)
 	    o.maxSize == 5000);
 	CHECK("max size capped", parse(&o, err, "-M", "99999999999", NULL) == 0 &&
 	    o.maxSize == BULK_MAX_SIZE);
+	CHECK("profile aligned", parse(&o, err, "-p", "aligned", NULL) == 0 &&
+	    o.profile == BULK_PROFILE_ALIGNED);
+	CHECK("offset", parse(&o, err, "-o", "64", NULL) == 0 && o.hasOffset &&
+	    o.offset == 64);
+	CHECK("offset zero", parse(&o, err, "-o", "0", NULL) == 0 &&
+	    o.hasOffset && o.offset == 0);
+	CHECK("offset default", parse(&o, err, NULL, NULL, NULL) == 0 &&
+	    !o.hasOffset);
+	CHECK("offset text", parse(&o, err, "-o", "3x", NULL) == -1);
+	CHECK("offset sign", parse(&o, err, "-o", "-3", NULL) == -1);
+	CHECK("offset not below a page", parse(&o, err, "-o", "4096", NULL) ==
+	    -1 && strcmp(err, "offset is not below a page: 4096") == 0);
+	CHECK("aligned profile refuses offset 3",
+	    parseFour(&o, err, "-p", "aligned", "-o", "3") == -1 &&
+	    strcmp(err, "the aligned profile needs a multiple of 64 for: -o")
+	    == 0);
+	CHECK("offset before the aligned profile is refused too",
+	    parseFour(&o, err, "-o", "3", "-p", "aligned") == -1);
+	CHECK("aligned profile takes offset 128",
+	    parseFour(&o, err, "-p", "aligned", "-o", "128") == 0 &&
+	    o.offset == 128);
 	CHECK("number zero", parse(&o, err, "-r", "0", NULL) == -1);
 	CHECK("number text", parse(&o, err, "-r", "3x", NULL) == -1);
 	CHECK("number sign", parse(&o, err, "-r", "-3", NULL) == -1);
@@ -119,4 +152,33 @@ testCases(void)
 	CHECK("all sizes within the driver limit",
 	    (o.maxSize = BULK_MAX_SIZE, bulkBuildCases(&o, c, BULK_MAX_CASES) ==
 	    168 && c[167].size <= BULK_MAX_SIZE));
+}
+
+void
+testAligned(void)
+{
+	struct BulkOptions o;
+	struct BulkCase c[BULK_MAX_CASES];
+	size_t n, i;
+	int ok = 1;
+
+	bulkDefaults(&o);
+	o.profile = BULK_PROFILE_ALIGNED;
+	n = bulkBuildCases(&o, c, BULK_MAX_CASES);
+	CHECK("aligned table is 9 sizes x 3 offsets", n == 27);
+	for (i = 0; i < n; i++)
+		ok &= c[i].size % BULK_ALIGN == 0 &&
+		    c[i].offset % BULK_ALIGN == 0 &&
+		    c[i].offset + c[i].size > 0;
+	CHECK("aligned cases start and end on 64 bytes", ok);
+	o.hasOffset = 1;
+	o.offset = 128;
+	n = bulkBuildCases(&o, c, BULK_MAX_CASES);
+	CHECK("one offset gives one case per size", n == 9 &&
+	    c[0].offset == 128 && c[8].offset == 128);
+	o.profile = BULK_PROFILE_QUICK;
+	o.offset = 0;
+	n = bulkBuildCases(&o, c, BULK_MAX_CASES);
+	CHECK("offset zero on the quick sizes", n == 10 && c[3].offset == 0 &&
+	    c[1].size == 61);
 }

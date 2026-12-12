@@ -16,6 +16,7 @@ main(void)
 {
 	testParse();
 	testCases();
+	testAligned();
 	testConfig();
 	testPattern();
 	testPoison();

@@ -27,7 +27,7 @@ passed=0
 . "$here/bulk-test-script-cases-zone.sh"
 
 for c in case_run_passes case_prints_table_of_matched_types \
-    case_bounce_delta case_no_bounce_zone case_options_reach_client \
+    case_bounce_delta case_no_bounce_zone case_options_reach_client case_aligned_offset_reaches_client \
     case_client_failure case_wired_leak_fails case_wired_allowance \
     case_wired_shrink_passes case_malloc_leak_fails \
     case_zone_leak_fails case_missing_wired_line_fails case_abort_mode \

@@ -23,6 +23,7 @@ extern int total, passed;
 
 void testParse(void);
 void testCases(void);
+void testAligned(void);
 void testPoison(void);
 void testConfig(void);
 void testPattern(void);

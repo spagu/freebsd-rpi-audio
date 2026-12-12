@@ -14,7 +14,10 @@
 # probe  only opens the service and waits for the reply to the
 #        configuration message: does the firmware answer on this name.
 #
-# -p profile  quick (default) or full table of sizes and offsets
+# -p profile  quick (default), full, or aligned table of sizes and offsets;
+#             aligned has only starts and lengths that are multiples of 64
+# -o offset   one start offset (0 to 4095) for every size; with aligned a
+#             multiple of 64
 # -r repeat   runs of the whole table (default 1)
 # -a rounds   abort rounds (default 5)
 # -s name     firmware service name, four characters (default echo)
@@ -55,7 +58,7 @@ sysctl=${SYSCTL:-sysctl}
 sleep=${SLEEP:-sleep}
 
 usage() {
-	echo "usage: bulk-test.sh [-p quick|full] [-r repeat] [-a rounds] [-s name] [-t seconds] [-x] [-w pages] [-c warmups] run|abort|probe" >&2
+	echo "usage: bulk-test.sh [-p quick|full|aligned] [-o offset] [-r repeat] [-a rounds] [-s name] [-t seconds] [-x] [-w pages] [-c warmups] run|abort|probe" >&2
 	exit 64
 }
 
@@ -67,10 +70,12 @@ timeout=10
 txOnly=
 allowance=64
 warmups=1
+offsetArgs=
 
-while getopts p:r:a:s:t:xw:c: opt; do
+while getopts p:o:r:a:s:t:xw:c: opt; do
 	case $opt in
 	p) profile=$OPTARG ;;
+	o) offsetArgs="-o $OPTARG" ; offset=$OPTARG ;;
 	r) repeat=$OPTARG ;;
 	a) rounds=$OPTARG ;;
 	s) service=$OPTARG ;;
@@ -90,7 +95,7 @@ run | abort | probe) ;;
 *) usage ;;
 esac
 case $profile in
-quick | full) ;;
+quick | full | aligned) ;;
 *) usage ;;
 esac
 for n in "$repeat" "$rounds" "$timeout"; do
@@ -98,6 +103,11 @@ for n in "$repeat" "$rounds" "$timeout"; do
 	'' | 0 | *[!0-9]*) usage ;;
 	esac
 done
+case ${offset-0} in
+'' | *[!0-9]*) usage ;;
+esac
+[ "${offset-0}" -lt 4096 ] || usage
+[ "$profile" != aligned ] || [ $((${offset-0} % 64)) -eq 0 ] || usage
 case $warmups in
 '' | *[!0-9]*) usage ;;
 esac
@@ -184,7 +194,7 @@ warmUp() {
 }
 
 case $mode in
-run) args="-m run -p $profile -r $repeat" rounds=$repeat ;;
+run) args="-m run -p $profile -r $repeat $offsetArgs" rounds=$repeat ;;
 abort) args="-m abort -a $rounds" ;;
 probe) args="-m probe" ;;
 esac

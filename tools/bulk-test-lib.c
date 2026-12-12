@@ -20,6 +20,11 @@ static const size_t fullSizes[] = {
 };
 static const size_t quickOffsets[] = { 0, 3, 63, 4093 };
 static const size_t fullOffsets[] = { 0, 1, 3, 32, 61, 63, 64, 4093 };
+static const size_t alignedSizes[] = {
+	64, 128, 4096, 8192, 65536, 262144, 1048576, 4 * 1048576,
+	8 * 1048576,
+};
+static const size_t alignedOffsets[] = { 0, 64, 128 };
 
 #define COUNT(a)	(sizeof(a) / sizeof((a)[0]))
 
@@ -35,7 +40,12 @@ bulkBuildCases(const struct BulkOptions *o, struct BulkCase *out, size_t cap)
 	const size_t *sizes, *offsets;
 	size_t nSizes, nOffsets, s, f, n;
 
-	if (o->profile == BULK_PROFILE_FULL) {
+	if (o->profile == BULK_PROFILE_ALIGNED) {
+		sizes = alignedSizes;
+		nSizes = COUNT(alignedSizes);
+		offsets = alignedOffsets;
+		nOffsets = COUNT(alignedOffsets);
+	} else if (o->profile == BULK_PROFILE_FULL) {
 		sizes = fullSizes;
 		nSizes = COUNT(fullSizes);
 		offsets = fullOffsets;
@@ -45,6 +55,10 @@ bulkBuildCases(const struct BulkOptions *o, struct BulkCase *out, size_t cap)
 		nSizes = COUNT(quickSizes);
 		offsets = quickOffsets;
 		nOffsets = COUNT(quickOffsets);
+	}
+	if (o->hasOffset) {
+		offsets = &o->offset;
+		nOffsets = 1;
 	}
 	n = 0;
 	for (s = 0; s < nSizes; s++) {

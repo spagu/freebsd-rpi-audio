@@ -10,11 +10,15 @@
  * buffer show writes outside it.  Every run is one line, PASS or FAIL,
  * and the end is "run: N of M passed".
  *
- *   bulk-test [-m run|abort|probe] [-p quick|full] [-s name] [-d device]
- *             [-r repeat] [-a rounds] [-t seconds] [-M maxBytes] [-x] [-V]
- *             [-v]
+ *   bulk-test [-m run|abort|probe] [-p quick|full|aligned] [-o offset]
+ *             [-s name] [-d device] [-r repeat] [-a rounds] [-t seconds]
+ *             [-M maxBytes] [-x] [-V] [-v]
  *
- * run    the table of sizes and offsets of bulk-test-lib.c.
+ * run    the table of sizes and offsets of bulk-test-lib.c.  The aligned
+ *        profile has only starts and lengths that are multiples of 64, so
+ *        a transfer needs no bounce page for a partial cache line; -o sets
+ *        one start offset (0 to 4095, a multiple of 64 with aligned) for
+ *        every size.
  * probe  only open the service and wait for the reply to the
  *        configuration message.
  * abort  queue a bulk receive that the service never answers, close
