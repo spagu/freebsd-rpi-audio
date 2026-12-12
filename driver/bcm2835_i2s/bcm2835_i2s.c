@@ -22,8 +22,6 @@
 #include <sys/sysctl.h>
 #include <sys/gpio.h>
 
-#include <vm/vm.h>
-#include <vm/pmap.h>
 
 #include <machine/bus.h>
 
@@ -62,37 +60,6 @@ bcm2835_i2s_probe(device_t dev)
 		return (ENXIO);
 	device_set_desc(dev, "BCM2835 PCM/I2S");
 	return (BUS_PROBE_DEFAULT);
-}
-
-/*
- * The clock manager window: the first `clocks' entry of our node names the
- * cprman node; its first `clocks' entry is the oscillator.  bcm2835_clkman
- * owns the window's resource, so it is mapped here without one.
- */
-static int
-i2s_map_cm(struct bcm2835_i2s_softc *sc)
-{
-	phandle_t cm, osc;
-	pcell_t xref, hz;
-	bus_addr_t pa;
-	bus_size_t size;
-
-	if (OF_getencprop(ofw_bus_get_node(sc->dev), "clocks", &xref,
-	    sizeof(xref)) <= 0)
-		return (ENXIO);
-	cm = OF_node_from_xref(xref);
-	if (ofw_reg_to_paddr(cm, 0, &pa, &size, NULL) != 0)
-		return (ENXIO);
-	if (OF_getencprop(cm, "clocks", &xref, sizeof(xref)) > 0) {
-		osc = OF_node_from_xref(xref);
-		if (OF_getencprop(osc, "clock-frequency", &hz,
-		    sizeof(hz)) > 0)
-			sc->osc_hz = hz;
-	}
-	sc->cm_pa = pa;
-	sc->cm_size = size;
-	sc->cm_va = pmap_mapdev(pa, size);
-	return (0);
 }
 
 /* Remember the pins of pinctrl-0 and their controller, then set them. */
@@ -199,7 +166,7 @@ i2s_tunables(struct bcm2835_i2s_softc *sc)
 	SYSCTL_ADD_U32(ctx, tree, OID_AUTO, "divf_scale", CTLFLAG_RW,
 	    &sc->cm_frac, 0, "DIVF value that adds 1 to the divisor");
 	SYSCTL_ADD_U64(ctx, tree, OID_AUTO, "osc_hz", CTLFLAG_RD,
-	    &sc->osc_hz, 0, "oscillator rate from the device tree");
+	    &sc->cm.osc_hz, 0, "oscillator rate from the device tree");
 	SYSCTL_ADD_ULONG(ctx, tree, OID_AUTO, "blocks", CTLFLAG_RD,
 	    &sc->blocks, "DMA blocks played");
 	SYSCTL_ADD_ULONG(ctx, tree, OID_AUTO, "tx_errors", CTLFLAG_RD,
@@ -239,7 +206,7 @@ bcm2835_i2s_attach(device_t dev)
 		return (ENXIO);
 	}
 	sc->fifo_pa = rman_get_start(sc->mem) + I2S_FIFO;
-	error = i2s_map_cm(sc);
+	error = bcm_cm_map(dev, &sc->cm);
 	if (error == 0)
 		error = i2s_dma_alloc(sc);
 	if (error != 0) {
@@ -260,8 +227,8 @@ bcm2835_i2s_attach(device_t dev)
 	if (bootverbose || !ofw_bus_status_okay(dev))
 		device_printf(dev, "FIFO 0x%jx, clock manager 0x%jx, "
 		    "PCM entry 0x%x, oscillator %ju Hz%s\n",
-		    (uintmax_t)sc->fifo_pa, (uintmax_t)sc->cm_pa, sc->cm_offset,
-		    (uintmax_t)sc->osc_hz, ofw_bus_status_okay(dev) ? "" :
+		    (uintmax_t)sc->fifo_pa, (uintmax_t)sc->cm.pa, sc->cm_offset,
+		    (uintmax_t)sc->cm.osc_hz, ofw_bus_status_okay(dev) ? "" :
 		    ", node disabled (test only)");
 	return (0);
 }
@@ -293,8 +260,7 @@ bcm2835_i2s_detach(device_t dev)
 		bus_dmamem_free(sc->dma_tag, sc->ring, sc->dma_map);
 	if (sc->dma_tag != NULL)
 		bus_dma_tag_destroy(sc->dma_tag);
-	if (sc->cm_va != NULL)
-		pmap_unmapdev(sc->cm_va, sc->cm_size);
+	bcm_cm_unmap(&sc->cm);
 	if (sc->mem != NULL)
 		bus_release_resource(dev, SYS_RES_MEMORY, 0, sc->mem);
 	mtx_destroy(&sc->mtx);

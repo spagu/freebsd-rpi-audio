@@ -24,7 +24,7 @@ rm -rf "$build"
 mkdir -p "$build" || exit 1
 cp "$calc" "$build/bcm2835_i2s_calc.c" || exit 1
 
-flags="-std=c99 -Wall -Wextra -Werror -O0 --coverage -I$srcDir"
+flags="-std=c99 -Wall -Wextra -Werror -O0 --coverage -I$srcDir -I$srcDir/../common"
 (cd "$build" && "$cc" $flags -c bcm2835_i2s_calc.c &&
 	"$cc" $flags -o i2s-calc-test "$here/i2s-calc-test.c" \
 	bcm2835_i2s_calc.o) || exit 1

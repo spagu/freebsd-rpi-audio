@@ -27,7 +27,7 @@
  * whose CTL makes the PCM block's SYNC bit echo, and the DIVF value that
  * adds 1 to the divisor (frame rates match 4096, not the datasheet's 1024).
  */
-#define	I2S_CM_OFFSET		0x98
+#define	I2S_CM_OFFSET		CM_PCMCTL
 #define	I2S_CM_FRAC		4096
 
 struct bcm2835_i2s_softc {
@@ -37,12 +37,9 @@ struct bcm2835_i2s_softc {
 	vm_paddr_t		fifo_pa;	/* FIFO_A, ARM physical */
 
 	/* Clock manager window (owned by bcm2835_clkman, mapped here). */
-	vm_paddr_t		cm_pa;
-	vm_size_t		cm_size;
-	void			*cm_va;
+	struct bcm_cm		cm;
 	uint32_t		cm_offset;	/* CTL of the PCM entry */
 	uint32_t		cm_src;		/* CM_SRC_* */
-	uint64_t		osc_hz;		/* oscillator, from the DT */
 	uint32_t		cm_mash;
 	uint32_t		cm_frac;	/* DIVF scale */
 
@@ -90,9 +87,6 @@ struct bcm2835_i2s_softc {
 #define	I2S_WRITE(sc, r, v)	bus_write_4((sc)->mem, (r), (v))
 
 /* bcm2835_i2s_hw.c */
-uint32_t	i2s_cm_read(struct bcm2835_i2s_softc *sc, uint32_t off);
-void		i2s_cm_write(struct bcm2835_i2s_softc *sc, uint32_t off,
-		    uint32_t v);
 int		i2s_clock_start(struct bcm2835_i2s_softc *sc, uint32_t off,
 		    const struct i2s_clkdiv *d, uint32_t src);
 void		i2s_clock_stop(struct bcm2835_i2s_softc *sc, uint32_t off);

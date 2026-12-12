@@ -1,9 +1,8 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * bcm2835_i2s: the PCM clock manager entry and the PCM block registers.
- * Sequences follow BCM2835 ARM Peripherals 6.3 (do not change a clock
- * generator while BUSY, enable after source and divider are set) and 8.4
+ * bcm2835_i2s: the PCM clock manager entry (through bcm_cm.c) and the
+ * PCM block registers.  Sequences follow BCM2835 ARM Peripherals 8.4
  * (configure with TXON/RXON off, clear the FIFOs, wait two PCM clocks with
  * the SYNC bit).
  */
@@ -24,46 +23,14 @@
 #include "bcm2835_i2s_calc.h"
 #include "bcm2835_i2s_var.h"
 
-#define	CM_WAIT_MS		10
 #define	PLLD_HZ			500000000	/* bcm2835_clkman.c, source 6 */
-
-uint32_t
-i2s_cm_read(struct bcm2835_i2s_softc *sc, uint32_t off)
-{
-
-	return (*(volatile uint32_t *)((uint8_t *)sc->cm_va + off));
-}
-
-void
-i2s_cm_write(struct bcm2835_i2s_softc *sc, uint32_t off, uint32_t v)
-{
-
-	*(volatile uint32_t *)((uint8_t *)sc->cm_va + off) = v;
-}
-
-/* Wait up to CM_WAIT_MS for BUSY to read as busy; 0 when it did. */
-static int
-i2s_cm_wait(struct bcm2835_i2s_softc *sc, uint32_t off, int busy)
-{
-	int i;
-
-	for (i = 0; i < CM_WAIT_MS * 10; i++) {
-		if (((i2s_cm_read(sc, off) & CM_CTL_BUSY) != 0) == busy)
-			return (0);
-		DELAY(100);
-	}
-	return (ETIMEDOUT);
-}
 
 /* Clear ENAB (source and MASH kept) and wait until the generator idles. */
 void
 i2s_clock_stop(struct bcm2835_i2s_softc *sc, uint32_t off)
 {
-	uint32_t ctl;
 
-	ctl = i2s_cm_read(sc, off) & 0x00ffffff & ~CM_CTL_ENAB;
-	i2s_cm_write(sc, off, CM_PASSWD | ctl);
-	if (i2s_cm_wait(sc, off, 0) != 0)
+	if (bcm_cm_stop(&sc->cm, off) != 0)
 		device_printf(sc->dev, "clock 0x%x still busy\n", off);
 }
 
@@ -73,11 +40,8 @@ i2s_clock_start(struct bcm2835_i2s_softc *sc, uint32_t off,
     const struct i2s_clkdiv *d, uint32_t src)
 {
 
-	i2s_clock_stop(sc, off);
-	i2s_cm_write(sc, off + 4, i2s_cm_div(d));
-	i2s_cm_write(sc, off, i2s_cm_ctl(src, d->mash, 0));
-	i2s_cm_write(sc, off, i2s_cm_ctl(src, d->mash, 1));
-	return (i2s_cm_wait(sc, off, 1));
+	return (bcm_cm_set(&sc->cm, off, i2s_cm_ctl(src, d->mash, 1),
+	    i2s_cm_div(d)));
 }
 
 /*
@@ -90,10 +54,9 @@ i2s_clock_for_rate(struct bcm2835_i2s_softc *sc, uint32_t rate,
 {
 	uint64_t src_hz;
 
-	if (sc->cm_offset == 0 || sc->cm_offset % 8 != 0 ||
-	    sc->cm_offset + 8 > sc->cm_size)
+	if (sc->cm_offset == 0 || !bcm_cm_has(&sc->cm, sc->cm_offset))
 		return (ENXIO);
-	src_hz = sc->cm_src == CM_SRC_PLLD ? PLLD_HZ : sc->osc_hz;
+	src_hz = sc->cm_src == CM_SRC_PLLD ? PLLD_HZ : sc->cm.osc_hz;
 	return (i2s_clk_divider(src_hz, (uint64_t)rate * 2 * I2S_SLOT_BITS,
 	    sc->cm_mash, sc->cm_frac, d));
 }
