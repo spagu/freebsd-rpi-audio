@@ -4,6 +4,16 @@
 #   . "$here/memsnap.sh"
 #   memSnapshot FILE [PATTERN]
 #   memCompare BEFORE AFTER THRESHOLD DONE TOTAL
+#   memWired
+#
+#
+# memWired prints the wired page count of "vmstat -s" and returns 1 when
+# vmstat fails or prints no wired line.
+#
+# memSnapshot reads the wired count last: the first "vmstat -m" after boot
+# itself wires about 110 pages for good [M] (Zero 2 W, 15.1), so a count
+# read before it made the first snapshot after boot too low, and the next
+# one showed that growth as the test's.
 #
 # memSnapshot writes one record per line, "KIND NAME INUSE BYTES":
 #   wired pages N 0       from "vmstat -s", the line with "pages wired"
@@ -34,16 +44,21 @@
 
 memDefaultPattern='vchi|vcpagelist|bcm2835|sound|pcm|busdma|bounce'
 
+memWired() {
+	wiredS=$(${VMSTAT:-vmstat} -s 2>/dev/null) || return 1
+	printf '%s\n' "$wiredS" | awk '
+	    /pages wired/ && $1 ~ /^[0-9]+$/ { print $1; found = 1; exit }
+	    END { exit !found }'
+}
+
 memSnapshot() {
 	snapFile=$1
 	snapPattern=${2:-$memDefaultPattern}
 	snapCmd=${VMSTAT:-vmstat}
-	snapS=$($snapCmd -s 2>/dev/null) || return 1
 	snapM=$($snapCmd -m 2>/dev/null) || return 1
 	snapZ=$($snapCmd -z 2>/dev/null) || return 1
-	printf '%s\n' "$snapS" | awk '
-	    /pages wired/ && $1 ~ /^[0-9]+$/ { print "wired pages " $1 " 0"; found = 1; exit }
-	    END { exit !found }' >"$snapFile" || return 1
+	snapW=$(memWired) || return 1
+	echo "wired pages $snapW 0" >"$snapFile"
 	printf '%s\n' "$snapM" | awk -v pat="$snapPattern" '
 	    { for (i = 2; i < NF; i++)
 		if ($i ~ /^[0-9]+$/ && $(i + 1) ~ /^[0-9]+K?$/ && $(i + 2) ~ /^[0-9]+$/) break
