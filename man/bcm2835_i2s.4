@@ -1,5 +1,5 @@
 .\" Manual page for the bcm2835_i2s module built by this repository.
-.Dd December 11, 2026
+.Dd December 12, 2026
 .Dt BCM2835_I2S 4
 .Os
 .Sh NAME
@@ -42,8 +42,11 @@ It accepts 8000 to 192000 Hz, two channels, signed 16 bit and signed
 justified, DSP A and DSP B with either polarity and every clock role.
 As bit clock master it drives 64 clocks per frame from the PLLD source of
 the clock manager.
-Samples go to the PCM FIFO by DMA (DREQ 2) in blocks of 4096 bytes; the
-first two blocks of a stream are silence.
+Samples go to the PCM FIFO by DMA (DREQ 2) from a ring of four blocks of
+4096 bytes whose control blocks name each other, so the DMA channel goes
+from block to block without the CPU; a callout refills the blocks it has
+played.
+The first four blocks of a stream are silence.
 .Pp
 The pins of the node's
 .Li pinctrl-0
@@ -104,9 +107,24 @@ DMA blocks played.
 .It Va dev.bcm2835_i2s.0.tx_errors
 Read only.
 TX FIFO underruns latched by the block.
+.It Va dev.bcm2835_i2s.0.tx_error_block
+Read only.
+Blocks the last stream or self-test had played when its first TX FIFO
+underrun was seen; \-1 when it had none.
 .It Va dev.bcm2835_i2s.0.underruns
 Read only.
 Blocks the pcm buffer did not fill; the rest was silence.
+.It Va dev.bcm2835_i2s.0.dma_channel
+Read only.
+DMA channel taken from
+.Li bcm_dma
+at attach.
+.It Va dev.bcm2835_i2s.0.bad_cb
+Read only.
+Callout passes that found the DMA channel outside the ring.
+.It Va dev.bcm2835_i2s.0.dma_errors
+Read only.
+Callout passes that found the ERROR bit of the DMA channel set.
 .It Va dev.bcm2835_i2s.0.cm_dump
 Test only, read only.
 Clock manager CTL/DIV pairs from 0x000 to 0x1f8 that do not read 0.
@@ -138,7 +156,4 @@ the module
 .Xr loader.conf 5
 .Sh BUGS
 Capture and PDM input are not implemented.
-At 96 and 192 kHz a DMA run sometimes latches one TX FIFO error: the DMA
-engine of the kernel runs one control block per transfer, and the next
-block starts from the completion interrupt.
 Playback through a codec has not been run.

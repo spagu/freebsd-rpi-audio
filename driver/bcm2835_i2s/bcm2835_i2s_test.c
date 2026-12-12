@@ -18,6 +18,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
+#include <sys/callout.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
@@ -29,6 +30,7 @@
 
 #include <machine/bus.h>
 
+#include "bcm_dmaring.h"
 #include "bcm2835_i2s_calc.h"
 #include "bcm2835_i2s_var.h"
 
@@ -220,12 +222,13 @@ i2s_test_dma(struct bcm2835_i2s_softc *sc, uint64_t want)
 {
 	sbintime_t t0, t;
 	u_long b0, e0;
+	char first[40];
 	int ch, error, ticks;
 
 	error = i2s_play_start(sc, TEST_WORD(0));
 	if (error != 0)
 		return (error);
-	ch = sc->dma_ch;
+	ch = sc->dma.ch;
 	b0 = sc->blocks;
 	e0 = sc->tx_errors;
 	t0 = sbinuptime();
@@ -236,11 +239,15 @@ i2s_test_dma(struct bcm2835_i2s_softc *sc, uint64_t want)
 	I2S_LOCK(sc);
 	t = sbinuptime() - t0;
 	i2s_play_stop(sc);
+	first[0] = '\0';
+	if (sc->tx_err_block >= 0)
+		snprintf(first, sizeof(first), " (first after block %ld)",
+		    sc->tx_err_block);
 	i2s_result(sc, "selftest 3: dma channel %d, %lu blocks in %ju ms, "
-	    "%ju frames/s (clock gives %ju Hz), tx errors %lu", ch,
+	    "%ju frames/s (clock gives %ju Hz), tx errors %lu%s", ch,
 	    sc->blocks - b0, (uintmax_t)(t * 1000 / SBT_1S),
 	    (uintmax_t)i2s_hz((uint64_t)(sc->blocks - b0) * I2S_BLKSZ / 4, t),
-	    (uintmax_t)want, sc->tx_errors - e0);
+	    (uintmax_t)want, sc->tx_errors - e0, first);
 	return (0);
 }
 

@@ -80,73 +80,21 @@ pwmaudio_silence(uint32_t *dst, size_t n, uint32_t range)
 }
 
 /*
- * Transfer information of every block: source increments, 32-bit words,
- * destination fixed (the FIFO) and paced by the PWM DREQ, write responses
- * awaited, no interrupt (the driver polls the control block address).
- */
-uint32_t
-pwmaudio_ti(void)
-{
-
-	return (PWMAUDIO_TI_WAIT_RESP | PWMAUDIO_TI_DEST_DREQ |
-	    PWMAUDIO_TI_SRC_INC |
-	    ((uint32_t)PWMAUDIO_DREQ_PWM << PWMAUDIO_TI_PERMAP_SHIFT));
-}
-
-/*
- * Builds a ring of n control blocks at bus address cb_bus: block i sends
- * period i (period_bytes bytes at data_bus + i * period_bytes) to the FIFO
- * at fifo_bus and names block i + 1 as the next; the last names the first.
+ * A ramp between the idle output (word 0, what the pins show while the
+ * channels are off) and silence (range / 2) over frames stereo frames, two
+ * words each.  up != 0 rises to range / 2 in the last frame; up == 0
+ * starts one step below range / 2 and ends at 0.  Played before a stream
+ * starts and after it ends, it replaces the step that clicks.
  */
 void
-pwmaudio_chain(struct pwmaudio_cb *cb, unsigned int n, uint32_t cb_bus,
-    uint32_t data_bus, uint32_t period_bytes, uint32_t fifo_bus)
+pwmaudio_ramp(uint32_t *dst, size_t frames, uint32_t range, int up)
 {
-	unsigned int i;
+	uint64_t half;
+	size_t i, k;
 
-	for (i = 0; i < n; i++) {
-		cb[i].ti = pwmaudio_ti();
-		cb[i].src = data_bus + i * period_bytes;
-		cb[i].dst = fifo_bus;
-		cb[i].len = period_bytes;
-		cb[i].stride = 0;
-		cb[i].next = cb_bus +
-		    ((i + 1) % n) * (uint32_t)sizeof(struct pwmaudio_cb);
-		cb[i].pad[0] = 0;
-		cb[i].pad[1] = 0;
+	half = range / 2;
+	for (i = 0; i < frames; i++) {
+		k = up ? i + 1 : frames - 1 - i;
+		dst[2 * i] = dst[2 * i + 1] = (uint32_t)(half * k / frames);
 	}
-}
-
-/*
- * Index of the block whose bus address the channel's CONBLK_AD holds, or
- * -1 when the address is not the start of one of the n blocks.
- */
-int
-pwmaudio_cb_index(uint32_t conblk, uint32_t cb_bus, unsigned int n)
-{
-	uint32_t off;
-
-	if (conblk < cb_bus)
-		return (-1);
-	off = conblk - cb_bus;
-	if (off % sizeof(struct pwmaudio_cb) != 0)
-		return (-1);
-	if (off / sizeof(struct pwmaudio_cb) >= n)
-		return (-1);
-	return ((int)(off / sizeof(struct pwmaudio_cb)));
-}
-
-/*
- * Periods to refill when the DMA plays period play and next_fill is the
- * first period not yet refilled: those from next_fill up to, not
- * including, play.  The driver refills all but the playing one, so a
- * result of n - 1 means only the playing period was left ahead of the
- * DMA.  A whole ring passed between two looks reads as 0 and cannot be
- * told apart.
- */
-unsigned int
-pwmaudio_to_fill(unsigned int play, unsigned int next_fill, unsigned int n)
-{
-
-	return ((play + n - next_fill) % n);
 }

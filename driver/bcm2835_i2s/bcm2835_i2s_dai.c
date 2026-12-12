@@ -3,19 +3,22 @@
  *
  * bcm2835_i2s: CPU side of audio_dai(4) and the playback DMA ring.
  *
- * The ring is I2S_NBLK blocks in one buffer below the DMA limit.  The
- * bcm_dma(4) API runs one control block per transfer, so the completion
- * callback of block n starts block n + 1 at once and then refills block n:
- * from the pcm buffer through audio_soc's interrupt handler, or not at all
- * for the self-test, whose ring keeps its fill word.  Between the end of a
- * block and the start of the next the PCM TX FIFO (DREQ level 0x30 words)
- * covers the callback latency; a miss shows as TXERR (tx_errors).
+ * The ring is I2S_NBLK blocks behind I2S_NBLK control blocks that name
+ * each other in a circle (driver/common/bcm_dmaring.h), so the channel
+ * goes from one block to the next without software in between and the
+ * PCM TX FIFO never waits for a callback.  The blocks raise no interrupt:
+ * a callout (the pump) reads which block the channel is on and refills
+ * every block it has finished, from the pcm buffer through audio_soc's
+ * interrupt handler, or not at all for the self-test, whose ring keeps its
+ * fill word.  A TX FIFO underflow still shows as TXERR (tx_errors).
  * Capture is not in this version.
  */
 
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
+#include <sys/callout.h>
+#include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/rman.h>
@@ -25,9 +28,8 @@
 #include <dev/sound/pcm/sound.h>
 #include <dev/sound/fdt/audio_dai.h>
 
-#include <arm/broadcom/bcm2835/bcm2835_dma.h>
-
 #include "audio_dai_if.h"
+#include "bcm_dmaring.h"
 #include "bcm2835_i2s_calc.h"
 #include "bcm2835_i2s_var.h"
 
@@ -48,12 +50,18 @@ static uint32_t i2s_fmts[] = {
 static struct pcmchan_caps i2s_caps = { I2S_RATE_MIN, I2S_RATE_MAX,
     i2s_fmts, 0 };
 
-static void
-i2s_dma_block(struct bcm2835_i2s_softc *sc, int blk)
+static void	i2s_pump(void *arg);
+
+/*
+ * Ticks between two pump passes: a quarter of the shortest block (32-bit
+ * samples, two FIFO words a frame), at least 1.
+ */
+static int
+i2s_pump_ticks(struct bcm2835_i2s_softc *sc)
 {
 
-	bcm_dma_start(sc->dma_ch, sc->dma_pa + blk * I2S_BLKSZ, sc->fifo_pa,
-	    I2S_BLKSZ);
+	return (imax(1, (int)((uint64_t)hz * (I2S_BLKSZ / 8) / sc->speed /
+	    4)));
 }
 
 /* Clear a latched TXERR and count it. */
@@ -66,30 +74,55 @@ i2s_count_txerr(struct bcm2835_i2s_softc *sc)
 	if ((cs & I2S_CS_TXERR) == 0)
 		return;
 	sc->tx_errors++;
+	if (sc->tx_err_block < 0)
+		sc->tx_err_block = (long)sc->run_blocks;
 	I2S_WRITE(sc, I2S_CS, cs & ~I2S_CS_RXERR);
 }
 
+/*
+ * The pump: counts the blocks the DMA finished since the last pass and
+ * has audio_soc refill each of them (dma_fill names the block for
+ * bcm2835_i2s_dai_intr()).  The lock is dropped around the handler, which
+ * takes the pcm channel lock.
+ */
 static void
-i2s_dma_intr(int ch, void *arg)
+i2s_pump(void *arg)
 {
 	struct bcm2835_i2s_softc *sc;
 	driver_intr_t *intr;
+	unsigned int k, n;
+	int idx;
 
 	sc = arg;
 	I2S_LOCK(sc);
-	if (!sc->running || ch != sc->dma_ch) {
+	if (!sc->running) {
 		I2S_UNLOCK(sc);
 		return;
 	}
-	sc->dma_fill = sc->dma_cur;
-	sc->dma_cur = (sc->dma_cur + 1) % I2S_NBLK;
-	i2s_dma_block(sc, sc->dma_cur);
-	sc->blocks++;
+	if ((DMARING_READ(&sc->dma, DMA_CS) & DMA_CS_ERROR) != 0)
+		sc->dma_errors++;
+	n = 0;
+	idx = dmaring_cb_index(DMARING_READ(&sc->dma, DMA_CONBLK_AD),
+	    sc->cb_bus, I2S_NBLK);
+	if (idx < 0)
+		sc->bad_cb++;
+	else
+		n = dmaring_to_fill(idx, sc->next_fill, I2S_NBLK);
+	sc->blocks += n;
+	sc->run_blocks += n;
 	i2s_count_txerr(sc);
-	intr = sc->intr;
-	I2S_UNLOCK(sc);
-	if (intr != NULL)
+	callout_reset(&sc->pump, i2s_pump_ticks(sc), i2s_pump, sc);
+	for (k = 0; k < n && sc->running; k++) {
+		sc->dma_fill = sc->next_fill;
+		sc->next_fill = (sc->next_fill + 1) % I2S_NBLK;
+		intr = sc->intr;
+		if (intr == NULL)
+			continue;
+		I2S_UNLOCK(sc);
 		intr(sc->intr_arg);
+		I2S_LOCK(sc);
+	}
+	I2S_UNLOCK(sc);
 }
 
 /*
@@ -102,11 +135,13 @@ i2s_play_start(struct bcm2835_i2s_softc *sc, uint32_t fill)
 {
 	struct i2s_clkdiv d;
 	uint32_t *w;
-	int ch, error, i;
+	int error, i;
 
 	I2S_ASSERT_LOCKED(sc);
 	if (sc->running)
 		return (0);
+	if (!sc->dma.mapped)
+		return (ENXIO);
 	if (!sc->link.bclk_slave) {
 		error = i2s_clock_for_rate(sc, sc->speed, &d);
 		if (error == 0)
@@ -120,12 +155,6 @@ i2s_play_start(struct bcm2835_i2s_softc *sc, uint32_t fill)
 		I2S_WRITE(sc, I2S_CS, I2S_READ(sc, I2S_CS) | I2S_CS_TXCLR);
 		error = i2s_sync_wait(sc, 1000);
 	}
-	ch = BCM_DMA_CH_INVALID;
-	if (error == 0) {
-		ch = bcm_dma_allocate(BCM_DMA_CH_ANY);
-		if (ch == BCM_DMA_CH_INVALID)
-			error = EBUSY;
-	}
 	if (error != 0) {
 		i2s_pcm_off(sc);
 		if (!sc->link.bclk_slave)
@@ -136,23 +165,21 @@ i2s_play_start(struct bcm2835_i2s_softc *sc, uint32_t fill)
 	for (i = 0; i < I2S_NBLK * I2S_BLKSZ / 4; i++)
 		w[i] = fill;
 	bus_dmamap_sync(sc->dma_tag, sc->dma_map, BUS_DMASYNC_PREWRITE);
-	bcm_dma_setup_src(ch, BCM_DMA_DREQ_NONE, BCM_DMA_INC_ADDR,
-	    BCM_DMA_32BIT);
-	bcm_dma_setup_dst(ch, I2S_DREQ_TX, BCM_DMA_SAME_ADDR, BCM_DMA_32BIT);
-	bcm_dma_setup_intr(ch, i2s_dma_intr, sc);
-	sc->dma_ch = ch;
-	sc->dma_cur = 0;
+	sc->next_fill = 0;
 	sc->play_ptr = 0;
+	sc->run_blocks = 0;
+	sc->tx_err_block = -1;
 	sc->running = 1;
 	I2S_WRITE(sc, I2S_CS, I2S_READ(sc, I2S_CS) | I2S_CS_DMAEN);
-	i2s_dma_block(sc, 0);
+	dmaring_ch_start(&sc->dma, sc->cb_bus);
 	for (i = 0; i < 1000 && (I2S_READ(sc, I2S_CS) & I2S_CS_TXD); i++)
 		DELAY(1);
 	I2S_WRITE(sc, I2S_CS, I2S_READ(sc, I2S_CS) | I2S_CS_TXON);
+	callout_reset(&sc->pump, i2s_pump_ticks(sc), i2s_pump, sc);
 	return (0);
 }
 
-/* Stop playback (called locked); the DMA channel is reset and freed. */
+/* Stop playback (called locked); the DMA channel is stopped and kept. */
 void
 i2s_play_stop(struct bcm2835_i2s_softc *sc)
 {
@@ -161,10 +188,10 @@ i2s_play_stop(struct bcm2835_i2s_softc *sc)
 	if (!sc->running)
 		return;
 	sc->running = 0;
+	callout_stop(&sc->pump);
 	I2S_WRITE(sc, I2S_CS, I2S_READ(sc, I2S_CS) & ~I2S_CS_TXON);
 	i2s_count_txerr(sc);
-	bcm_dma_free(sc->dma_ch);
-	sc->dma_ch = BCM_DMA_CH_INVALID;
+	dmaring_ch_stop(&sc->dma);
 	i2s_pcm_off(sc);
 	if (!sc->link.bclk_slave)
 		i2s_clock_stop(sc, sc->cm_offset);

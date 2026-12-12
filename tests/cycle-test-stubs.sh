@@ -10,7 +10,8 @@ cat > "$work/kldload" <<'EOF'
 w=$STUB_DIR
 echo "$*" >> "$w/loads"
 [ -f "$w/loadfail" ] && exit 1
-touch "$w/loaded.bcm2835_audio"
+m=${1##*/}
+touch "$w/loaded.${m%.ko}"
 # Growth switches: grow.m and grow.z add one per load, grow.w adds its content.
 [ -f "$w/grow.m" ] && echo . >> "$w/gm"
 [ -f "$w/grow.z" ] && echo . >> "$w/gz"
@@ -38,7 +39,8 @@ exit 0
 EOF
 cat > "$work/sysctl" <<'EOF'
 #!/bin/sh
-[ -f "$STUB_DIR/loaded.bcm2835_audio" ] && [ ! -f "$STUB_DIR/nopcm" ]
+{ [ -f "$STUB_DIR/loaded.bcm2835_audio" ] ||
+    [ -f "$STUB_DIR/loaded.bcm2835_pwmaudio" ]; } && [ ! -f "$STUB_DIR/nopcm" ]
 EOF
 cat > "$work/playtest" <<'EOF'
 #!/bin/sh

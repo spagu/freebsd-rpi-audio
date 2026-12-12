@@ -1,7 +1,7 @@
 # Steps and helpers of cycle-test.sh: counting, module state, the reload and
 # playing cycles and the leak run.  Source this file after the variables of
 # cycle-test.sh (kldload, kldunload, kldstat, sysctl, sndstat, sleep, melody,
-# playtest, audio, unit, output, seconds, warmup, threshold, pattern, count,
+# playtest, module, audio, unit, output, seconds, warmup, threshold, pattern, count,
 # here) are set; it only defines functions and the counters, and runs nothing.
 
 total=0
@@ -61,7 +61,7 @@ reload() {
 
 # cycle: one unload and load with a tone at the end.
 cycle() {
-	$kldunload bcm2835_audio && ! loaded bcm2835_audio && reload
+	$kldunload "$module" && ! loaded "$module" && reload
 }
 
 # playingCycle: unloads while a tone plays, then loads and plays again.
@@ -69,16 +69,16 @@ playingCycle() {
 	$melody -d /dev/dsp tone 440 10 >/dev/null 2>&1 &
 	player=$!
 	$sleep 2
-	if $kldunload bcm2835_audio; then
+	if $kldunload "$module"; then
 		echo "unload during playback: done"
 	else
 		echo "unload during playback: refused, retried after the player"
 		wait $player
-		$kldunload bcm2835_audio || return 1
+		$kldunload "$module" || return 1
 	fi
 	wait $player
 	echo "player exit status $?"
-	! loaded bcm2835_audio && reload
+	! loaded "$module" && reload
 }
 
 # runCycles NAME COMMAND N: N steps "NAME i" running COMMAND; cyclesOk
@@ -97,8 +97,10 @@ leakRun() {
 	. "$here/memsnap.sh"
 	snapDir=$(mktemp -d "${TMPDIR:-/tmp}/cycle-test.XXXXXX") || exit 1
 	trap 'rm -rf "$snapDir"' EXIT HUP INT TERM
-	step "vchiq loaded" loaded vchiq || return 1
-	loaded bcm2835_audio || step "initial load" reload
+	if [ "$module" = bcm2835_audio ]; then
+		step "vchiq loaded" loaded vchiq || return 1
+	fi
+	loaded "$module" || step "initial load" reload
 	runCycles warm-up cycle "$warmup"
 	step "snapshot before" memSnapshot "$snapDir/before" "$pattern" || return 1
 	runCycles cycle cycle "$count"

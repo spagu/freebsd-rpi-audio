@@ -9,13 +9,15 @@
 # refuse   vchiq must stay: "kldunload vchiq" (3 times), "kldunload -f
 #          vchiq" (once) and "devctl detach vchiq0" (once) must each fail,
 #          and vchiq must still be loaded afterwards.
-# cycles   N times: unload bcm2835_audio, load it again, wait for the pcm
-#          unit, check that /dev/sndstat lists one pcm device, and play a
-#          tone with play-test.sh.
-# playing  N times: start a tone, unload bcm2835_audio while it plays, wait
-#          for the player to end, load the module again and play a tone.
-#          An unload that is refused is retried once the player has ended.
-# leak     with vchiq loaded: -w warm-up cycles, a memory snapshot (memsnap.sh:
+# cycles   N times: unload the sound module (-m), load it again, wait for
+#          the pcm unit, check that /dev/sndstat lists one pcm device, and
+#          play a tone with play-test.sh.
+# playing  N times: start a tone, unload the sound module while it plays,
+#          wait for the player to end, load the module again and play a
+#          tone.  An unload that is refused is retried once the player has
+#          ended.
+# leak     with vchiq loaded (only checked for bcm2835_audio, the one module
+#          that needs it): -w warm-up cycles, a memory snapshot (memsnap.sh:
 #          wired pages, matching malloc types and UMA zones), N "cycles", a
 #          second snapshot and a before/after/delta table.  Leak when the
 #          in-use count of any type or zone grew, or wired pages grew by more
@@ -30,7 +32,9 @@
 #             first-use allocations of a cold board settle there [M]
 # -t pages    wired pages growth that "leak" tolerates (default 64)
 # -p regex    malloc types and zones "leak" watches (default in memsnap.sh)
-# -a path     bcm2835_audio.ko to load (default bcm2835_audio)
+# -m module   sound module the cycles unload and load (default
+#             bcm2835_audio), e.g. bcm2835_pwmaudio
+# -a path     module file to load (default: the -m name)
 # -u unit     pcm unit (default 0)
 # -o output   passed to play-test.sh (jack, hdmi or auto)
 # -s seconds  tone length for play-test.sh (default 1)
@@ -58,12 +62,13 @@ sndstat=${SNDSTAT:-/dev/sndstat}
 sleep=${SLEEP:-sleep}
 
 usage() {
-	echo "usage: cycle-test.sh [-n count] [-a path] [-u unit] [-o output] [-s seconds] [-w warmup] [-t pages] [-p regex] refuse|cycles|playing|leak" >&2
+	echo "usage: cycle-test.sh [-n count] [-m module] [-a path] [-u unit] [-o output] [-s seconds] [-w warmup] [-t pages] [-p regex] refuse|cycles|playing|leak" >&2
 	exit 64
 }
 
 count=
-audio=bcm2835_audio
+module=bcm2835_audio
+audio=
 unit=0
 output=
 seconds=1
@@ -71,12 +76,13 @@ warmup=5
 threshold=64
 pattern=
 
-while getopts n:a:u:o:s:w:t:p: opt; do
+while getopts n:m:a:u:o:s:w:t:p: opt; do
 	case $opt in
 	n) count=$OPTARG ;;
 	w) warmup=$OPTARG ;;
 	t) threshold=$OPTARG ;;
 	p) pattern=$OPTARG ;;
+	m) module=$OPTARG ;;
 	a) audio=$OPTARG ;;
 	u) unit=$OPTARG ;;
 	o) output=$OPTARG ;;
@@ -108,6 +114,10 @@ case $output in
 '' | jack | hdmi | auto) ;;
 *) usage ;;
 esac
+case $module in
+'' | *[!a-z0-9_]*) usage ;;
+esac
+[ -n "$audio" ] || audio=$module
 
 . "$here/cycle-test-lib.sh"
 
@@ -121,7 +131,7 @@ refuse)
 	step "vchiq still loaded" loaded vchiq
 	;;
 cycles | playing)
-	if ! loaded bcm2835_audio; then
+	if ! loaded "$module"; then
 		step "initial load" reload
 	fi
 	if [ "$mode" = cycles ]; then

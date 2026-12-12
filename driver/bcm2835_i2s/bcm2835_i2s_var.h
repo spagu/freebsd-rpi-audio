@@ -13,8 +13,10 @@
 #ifndef _BCM2835_I2S_VAR_H_
 #define	_BCM2835_I2S_VAR_H_
 
-#define	I2S_NBLK		2	/* DMA blocks in the ring */
+#define	I2S_NBLK		4	/* DMA blocks in the ring */
 #define	I2S_BLKSZ		4096	/* bytes per DMA block */
+#define	I2S_CB_BYTES		(I2S_NBLK * DMARING_CB_SIZE)
+#define	I2S_RING_BYTES		(I2S_CB_BYTES + I2S_NBLK * I2S_BLKSZ)
 #define	I2S_SLOT_BITS		32	/* clocks per channel: 64 fs */
 #define	I2S_DREQ_TX		2	/* DMA DREQ of PCM TX (4.2.1.3) */
 #define	I2S_DREQ_RX		3	/* DMA DREQ of PCM RX */
@@ -48,14 +50,17 @@ struct bcm2835_i2s_softc {
 	struct i2s_link		link;
 	uint32_t		speed;
 
-	/* Playback DMA ring. */
+	/* Playback DMA ring: control blocks, then the data blocks. */
 	bus_dma_tag_t		dma_tag;
 	bus_dmamap_t		dma_map;
-	uint8_t			*dma_buf;
-	bus_addr_t		dma_pa;
-	int			dma_ch;
-	int			dma_cur;	/* block the DMA plays */
-	int			dma_fill;	/* block to refill */
+	void			*ring;
+	uint8_t			*dma_buf;	/* first data block */
+	bus_addr_t		dma_pa;		/* ring, ARM physical */
+	uint32_t		cb_bus;		/* ring, VideoCore bus */
+	struct dmaring_ch	dma;
+	struct callout		pump;
+	unsigned int		next_fill;	/* first block not refilled */
+	unsigned int		dma_fill;	/* block to refill */
 	int			running;
 	uint32_t		play_ptr;
 	driver_intr_t		*intr;
@@ -68,8 +73,13 @@ struct bcm2835_i2s_softc {
 
 	/* Counters and the last self-test line. */
 	u_long			blocks;
+	u_long			run_blocks;	/* blocks since the start */
 	u_long			tx_errors;
+	long			tx_err_block;	/* run_blocks at the first
+						   TX error of a run, or -1 */
 	u_long			underruns;
+	u_long			bad_cb;		/* CONBLK_AD outside the ring */
+	u_long			dma_errors;	/* DMA CS ERROR seen */
 	char			result[I2S_RESULT_LEN];
 };
 
