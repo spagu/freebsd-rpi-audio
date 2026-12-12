@@ -1,0 +1,2 @@
+/%%KMODDIR%%/bcm2835_audio.ko
+/%%KMODDIR%%/vchiq.ko
