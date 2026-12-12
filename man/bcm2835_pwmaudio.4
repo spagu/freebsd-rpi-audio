@@ -105,6 +105,8 @@ Stream stops that found a gap flag set.
 Callout passes that found the DMA channel on no control block of the ring.
 .It Va dev.pcm.0.dma_errors
 Callout passes that found the error bit of the DMA channel set.
+.It Va dev.pcm.0.cm_ctl , Va dev.pcm.0.cm_div
+The clock manager registers of the PWM clock, CM_PWMCTL and CM_PWMDIV.
 .It Va dev.pcm.0.pwm_ctl , Va dev.pcm.0.pwm_sta
 The PWM control and status registers.
 .It Va dev.pcm.0.dma_cs , Va dev.pcm.0.dma_conblk , Va dev.pcm.0.dma_debug
@@ -139,6 +141,10 @@ At attach the driver prints the PWM registers it found
 .Pq Dq at attach: CTL ... ,
 the DMA channel and its register address, and the clock, range and rate.
 .Bl -diag
+.It "bcm2835_pwmaudio: board %s is not one whose jack pins are known, not attaching to node %s"
+The board has the PWM block but is not one of those under
+.Sx HARDWARE .
+The line is printed once per load of the module.
 .It "PWM block in use, not attaching"
 A PWM channel was enabled at load time, for example by the firmware.
 The firmware enables both channels when

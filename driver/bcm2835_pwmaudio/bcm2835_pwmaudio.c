@@ -60,9 +60,13 @@ static const char *board_compat[] = {
 	NULL
 };
 
+/* Set once the "board not in the list" line is printed; per module load. */
+static int pwmaudio_board_said;
+
 static int
-pwmaudio_board_ok(void)
+pwmaudio_board_ok(device_t dev)
 {
+	char model[64];
 	phandle_t root;
 	int i;
 
@@ -70,6 +74,17 @@ pwmaudio_board_ok(void)
 	for (i = 0; board_compat[i] != NULL; i++)
 		if (ofw_bus_node_is_compatible(root, board_compat[i]))
 			return (1);
+	/* Probe runs again whenever a driver is added; say it once. */
+	if (!pwmaudio_board_said) {
+		pwmaudio_board_said = 1;
+		if (OF_getprop(root, "compatible", model, sizeof(model)) <= 0)
+			strlcpy(model, "unknown", sizeof(model));
+		model[sizeof(model) - 1] = '\0';
+		/* Not device_printf: the unit name is "pcm" while probing. */
+		printf("bcm2835_pwmaudio: board %s is not one whose jack pins "
+		    "are known, not attaching to node %s\n", model,
+		    ofw_bus_get_name(dev));
+	}
 	return (0);
 }
 
@@ -84,7 +99,7 @@ pwmaudio_probe(device_t dev)
 
 	if (ofw_bus_search_compatible(dev, compat_data)->ocd_data == 0)
 		return (ENXIO);
-	if (!pwmaudio_board_ok())
+	if (!pwmaudio_board_ok(dev))
 		return (ENXIO);
 	device_set_desc(dev, "BCM2835 PWM audio");
 	return (BUS_PROBE_LOW_PRIORITY);
