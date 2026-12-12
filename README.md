@@ -30,7 +30,7 @@ On the Pi 2 B the armv7 GENERIC kernel already contains both drivers, so the mod
 | --- | --- | --- |
 | Pi 4 Model B | 3.5 mm jack, HDMI | `pcm0`, a melody heard on the jack; HDMI not tried |
 | Pi 3 Model B | 3.5 mm jack, HDMI | `pcm0`, tone and tune heard on the jack; HDMI not tried |
-| Pi 2 Model B v1.1 | 3.5 mm jack, HDMI | jack works with a kernel built with the patches; the stock armv7 kernel cuts tones short with `EAGAIN` (issue #3); HDMI not tried |
+| Pi 2 Model B v1.1 | 3.5 mm jack, HDMI | jack works with a kernel built with the patches; the stock armv7 kernel cuts tones short with `EAGAIN` (issue #3); HDMI plays with that kernel, not listened to |
 | Pi Zero 2 W | HDMI | modules build and load, bulk transfers pass, HDMI output plays by its counters but has not been listened to, start at boot works |
 | Pi 3 Model B and Pi 2 Model B, without the firmware | 3.5 mm jack | `bcm2835_pwmaudio`: PWM block fed by DMA, volume control; not listened to yet ([docs/pwm-audio.md](docs/pwm-audio.md)) |
 | Pi 5 Model B | HDMI | out of scope: the firmware describes no VCHIQ device there and the board has no jack |

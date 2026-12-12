@@ -201,9 +201,12 @@ Whether the start and stop ramps are silent has not been checked by
 listening.
 Which output is left is taken from the order of the FIFO words and has not
 been checked by listening.
-After the module detaches the PWM clock stays stopped, and
+The module puts the clock manager and PWM registers back at detach.
+This was measured on the Pi 2 B, where the clock was stopped before attach.
+Whether
 .Xr bcm2835_audio 4
-playing to the jack returns
+plays to the jack again afterwards on the Pi 3 B has not been measured;
+until then it may return
 .Er EAGAIN
 until a restart.
 Loading

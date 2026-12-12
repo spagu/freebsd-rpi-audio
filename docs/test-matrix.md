@@ -1,8 +1,10 @@
-# Test table for 0.3.0
+# Test table
+
+This is the tree after 0.3.0. Measured after the tag: the Zero 2 W and Pi 2 B rows for the probe instruments, the floor watch, the first `bulk-test.sh` run after a boot, HDMI on the Pi 2 B, `bcm2835_i2s` after the clock manager split and `bcm2835_pwmaudio` (clock registers at detach, probe line); the other cells are as measured for 0.3.0.
 
 What was run on which board. Pi 4, Pi 3 B and Zero 2 W: FreeBSD 15.1 GENERIC (arm64) with modules built on the board; Pi 2 Model B v1.1: FreeBSD 15.2 armv7, the stock kernel and a kernel built with `patches/0001` to `0004`. Every cell is **[M]** unless it says otherwise; "not run" means no result is recorded, with the check in the last column. The runs are described in [background.md](background.md).
 
-The host tests (`make test`, fourteen scripts) pass in full, among them `bulk-test-test.sh` 91 of 91, `bulk-probe-test.sh` 93 of 93, `boot-check-test.sh` 22 of 22, `cycle-test-test.sh` 37 of 37, `play-test-test.sh` 18 of 18, `dmaring-test.sh` 18 of 18, `pwmaudio-test.sh` 34 of 34, `i2s-calc-test.sh` 32 of 32 and `i2s-test-test.sh` 23 of 23.
+The host tests (`make test`) pass in full, among them `bulk-test-test.sh` 91 of 91, `bulk-probe-test.sh` 93 of 93, `boot-check-test.sh` 22 of 22, `cycle-test-test.sh` 37 of 37, `play-test-test.sh` 18 of 18, `dmaring-test.sh` 18 of 18, `pwmaudio-test.sh` 34 of 34, `i2s-calc-test.sh` 32 of 32 and `i2s-test-test.sh` 23 of 23.
 
 The Pi 4 columns are those of 0.2.0: no run was made on the Pi 4 for 0.3.0, and the final patch 0004 (armv7 port, 64-byte fragments, probe block taken in the sysctl) has not run there **[U]** (check: rebuild, `bulk-test.sh` quick, full and abort, a tone on the jack).
 
@@ -14,7 +16,7 @@ The Pi 4 columns are those of 0.2.0: no run was made on the Pi 4 for 0.3.0, and 
 | `pcm0: <VCHIQ audio> on vchiq0` | yes | yes | yes | yes | yes | `cat /dev/sndstat` |
 | 3 s tones play to the end | pass | pass (callbacks +329, underruns 0) | not run (no jack) | 27 of 45 right after a boot, 30 of 45 after seven minutes, the rest `EAGAIN` | 8 of 8 right after a boot (two boots), 45 of 45 with the jack set (four formats at five rates, tune, volume, 20 open and close) | `tools/melody tone 440 3`, `tools/play-test.sh -o jack` |
 | Heard on the 3.5 mm jack | melody heard | tone and tune heard | no jack | tone and tune heard (owner, 17 minutes after a boot) | not run | `tools/play-test.sh -l` |
-| HDMI (`dest=2`) | not run | not run | counters pass (callbacks +329, underruns 0), not listened to | not run | not run | `sysctl dev.pcm.0.dest=2`, `tools/play-test.sh -o hdmi` |
+| HDMI (`dest=2`) | not run | not run | counters pass (callbacks +329, underruns 0), not listened to | 1 of 8 tones (the rest `EAGAIN`), as the jack in the same run | 8 of 8 tones, callbacks +331, underruns 0, not listened to | `sysctl dev.pcm.0.dest=2`, `tools/play-test.sh -o hdmi` |
 | `vchiq` refuses to unload | 6 of 6 | 6 of 6 | 6 of 6 | in the kernel | in the kernel | `tools/cycle-test.sh refuse` |
 | Unload, load, tone | 20 of 20 | 20 of 20 | 20 of 20 | in the kernel | in the kernel | `tools/cycle-test.sh -n 20 cycles` |
 | Unload while a tone plays | 5 of 5 | 5 of 5 | 5 of 5 | in the kernel | in the kernel | `tools/cycle-test.sh -n 5 playing` |
@@ -35,8 +37,13 @@ The Pi 4 rows were taken with the 0.2.0 patches. The Pi 3 B sound and bulk rows 
 | 64-byte table, repeated | 6000 of 6000 | 1200 of 1200 | 1200 of 1200 (`-M 64 -r 100`) | not run |
 | `hw.vchiq.bulk_floor` copy path | not run | not run | 40 of 40; `0x10000000` 600 of 600 | `0x10000000` 40 of 40 |
 | `hw.vchiq.bulk_debug` 3, probe block taken in the sysctl | not run | not run | 16 MiB block in 0.22 s, 12 transmits, 0 refusals (before: 3); 256 MiB refused after 10 tries in 0.48 s | not run |
+| `bulk_debug` 3, probe form and count refused | not run | not run | form 2, count 5000 (form 0), count 300 (form 1): 4 of 4 each, nothing reaches the firmware | not run |
+| `bulk_debug` 3, probe decode (head and tail line) | not run | not run | first and last page of 12305 and 4097 bytes read at the address the entry names; tail 5 of 5 words, 20 of 20 bytes | not run |
+| `bulk_debug` 3, no free 2 MiB block | not run | not run | 64 MiB and 256 MiB blocks refused 3 of 3 in about 0.5 s, no hang | not run |
+| `hw.vchiq.bulk_floor_watch=10` (`bulk_floor=0x10000000`, `bulk_debug=2`) | not run | not run | 10 watches, 1000 of 1000 reads equal RAM at the done message; a bulk during a watch and setting it to 0 during one 3 of 3 | not run |
+| First `bulk-test.sh run` after a boot, memory step | not run | not run | 4 of 4 steps, twice (wired +6 and +4); before the `memsnap.sh` change 3 of 4 (+76 to +118) | not run |
 
-The memory step of `bulk-test.sh` fails on the Zero 2 W in the first run after a `vchiq` load (wired +81 to +149 against a limit of 64; later runs +1 or +2) with correct data every time; the cause is **[U]** (check: `-w 256` on the first run). With the 32-byte line of 0001 to 0003 on armv7 every receive that starts or ends inside a 64-byte line returned wrong data (`run` 3 of 4); with 64-byte fragments in 0004 it passes.
+The first `vmstat -m` after a boot wires about 110 pages by itself, which failed the memory step in the first run after a boot; `tools/memsnap.sh` now reads the wired count last. With the 32-byte line of 0001 to 0003 on armv7 every receive that starts or ends inside a 64-byte line returned wrong data (`run` 3 of 4); with 64-byte fragments in 0004 it passes.
 
 ## `bcm2835_i2s`
 
@@ -45,6 +52,7 @@ The memory step of `bulk-test.sh` fails on the Zero 2 W in the first run after a
 | Builds with `-Werror` | yes | yes | yes (armv7) | `make all` |
 | Attaches | with `hw.bcm2835_i2s.attach_disabled=1` (the stock device tree disables the node) | with the tunable, and without it after `dtparam=i2s=on` | with the tunable | `kldload`, `dmesg` |
 | PCM clock entry `0x098` | 5 of 5 | 5 of 5 (entry `0x070` 3 of 3 without echo) | 5 of 5 | `sysctl dev.bcm2835_i2s.0.clock_probe` |
+| After the clock manager split: `clock_probe` and self-test | not run | `0x098` 5 of 5 (`0x070` no echo 3 of 3), self-test 18 of 18, reload 5 of 5 | `0x098` 5 of 5, self-test 20 of 20 | `tools/i2s-test.sh -n 10 selftest` |
 | DIVF scale 4096 | yes (48 kHz gives 47996 Hz) | yes (47996 Hz), PLLD 500 MHz | not run | `tools/i2s-test.sh selftest` |
 | Self-test without wiring (DMA, 48, 96, 192 kHz) | 260 of 260 over 3 loads, no TX FIFO error | 18 of 18 both ways | 20 of 20 | `tools/i2s-test.sh -n 10 selftest` |
 | `pcm` from a sound card node | not run | not run (the node alone creates no pcm) | not possible: armv7 has no `audio_soc` | an overlay, [i2s.md](i2s.md) |
@@ -58,22 +66,24 @@ Before the chain of control blocks the Pi 3 B self-test passed 48 kHz 10 of 10, 
 | Check | Pi 3 B | Pi 2 B | Zero 2 W | How to check |
 | --- | --- | --- | --- | --- |
 | Builds with `-Werror` | yes | yes (armv7) | yes | `make all` |
-| Attaches | after a fresh start (`CTL 0`) | after a boot with `nextboot -e hint.pcm.0.disabled=1`; beside the built-in `bcm2835_audio` it reads `CTL 0x0000a1a1` and refuses, 2 of 2 | loads, does not attach (not in its board list), prints nothing | `kldload`, `dmesg` |
+| Attaches | after a fresh start (`CTL 0`) | after a boot with `nextboot -e hint.pcm.0.disabled=1`; beside the built-in `bcm2835_audio` it reads `CTL 0x0000a1a1` and refuses, 2 of 2 | loads, prints one line that the board is not in its list, does not attach; load and unload 5 of 5, firmware clock `0x96`/`0x5000` unchanged | `kldload`, `dmesg` |
 | Refuses once the firmware has the block | 6 of 6 after the first tone to the jack through `bcm2835_audio`; unload, idle and an HDMI tone do not undo it; `kldload bcm2835_audio` alone leaves `CTL 0` | as above | not applicable | `dmesg` after `kldload` |
-| Tone, counters grow | pass (callbacks +291, underruns 0) | 5 of 5, no underruns, gaps or DMA errors | not applicable | `tools/play-test.sh -u 0 -d /dev/dsp0 -s 3` |
+| Tone, counters grow | pass (callbacks +291, underruns 0) | 5 of 5, callbacks +291, underruns 0; the gap counter read 7723 after five tones | not applicable | `tools/play-test.sh -u 0 -d /dev/dsp0 -s 3` |
 | Load, play, unload | 5 of 5; unload while playing 5 of 5; reload and play 5 of 5 | 5 of 5 | not applicable | `tools/cycle-test.sh -m bcm2835_pwmaudio` |
 | 100 reloads, memory returned | 128 of 128, wired +46 (limit 64), no malloc type or zone grows (`-u 1 -w 25`); with 5 warm-up cycles it fails (+128, +184) | not run | not run | `tools/cycle-test.sh -m bcm2835_pwmaudio -u 1 -w 25 -n 100 leak` |
-| Volume through the mixer | reads back 0, 0.25, 0.5, 1, 0.75; play-test passes at each (5 of 5); 5 changes during a tone without underruns; sides set separately; reload while playing 10 of 10 | not run | not applicable | `mixer -f /dev/mixerN vol=0.5` |
+| Volume through the mixer | reads back 0, 0.25, 0.5, 1, 0.75; play-test passes at each (5 of 5); 5 changes during a tone without underruns; sides set separately; reload while playing 10 of 10 | reads back 0.25, 0.5, 1 and plays 3 of 3 | not applicable | `mixer -f /dev/mixerN vol=0.5` |
+| `CM_PWMCTL`, `CM_PWMDIV` before attach, attached, after detach | not run | `0x200`/0, `0x96`/`0x5000`, `0x200`/0 in 5 of 5 cycles (clock stopped before attach) | `0x96`/`0x5000` unchanged by load and unload | `sysctl dev.pcm.0.cm_ctl` or `dmesg` lines "at attach" and "at detach" |
 | Signal level changes with the mixer | host tests only | not run | not applicable | listen, [pwm-audio.md](pwm-audio.md) |
 | Heard | not run | not run | not applicable | [pwm-audio.md](pwm-audio.md) |
 
-The PWM FIFO holds 16 words. In some boots `GAPO1` and `GAPO2` are set in every pump pass of every stream (360 to 550 a second) with the rate within 0.06% and 0 underruns; in three other boots there were 0 to 4 gaps per stream. Cause and audibility are **[U]**. After detach the PWM clock stays stopped and `bcm2835_audio` to the jack gets `EAGAIN` until a restart.
+The PWM FIFO holds 16 words. In some boots `GAPO1` and `GAPO2` are set in every pump pass of every stream (360 to 550 a second) with the rate within 0.06% and 0 underruns; in three other boots there were 0 to 4 gaps per stream. The gap counter reads 7723 after five tones on the Pi 2 B as well. Cause and audibility are **[U]**. Detach puts the clock manager and PWM registers back (Pi 2 B row above). Whether `bcm2835_audio` then plays to the jack again on the Pi 3 B is **[U]** (check: after a fresh start `kldload bcm2835_pwmaudio`, a tone, `kldunload`, then `tools/play-test.sh -u 0 -o jack` 8 of 8).
 
 ## Open
 
-- `bcm2835_pwmaudio`: listening on the Pi 3 B and Pi 2 B (volume, ramps, left and right); the gap state; the stopped clock after detach.
-- `bcm2835_i2s`: loop-back, a DAC on the header, recording, PDM.
-- Pi 4: the final 0004, `bcm2835_i2s` (`clock_probe`, self-test), start at boot, `leak`, a reset of the board in the full profile with the test-only `hw.vchiq.bulk_floor` set; what in the firmware returned old blocks when the window bits were in an entry.
-- Pi 2 B: HDMI; `bulk-test.sh run` on a kernel with 0001 to 0003 only.
+- `bcm2835_pwmaudio`: listening on the Pi 3 B and Pi 2 B (volume, ramps, left and right); the gap state; `bcm2835_audio` to the jack after `bcm2835_pwmaudio` is unloaded, on the Pi 3 B.
+- `bcm2835_i2s`: self-test on the Pi 3 B after the clock manager split; loop-back, a DAC on the header, recording, PDM.
+- Pi 4: the final 0004 with the probe instruments and the floor watch (probe form 1, `bulk_alias=3`), `bcm2835_i2s` (`clock_probe`, self-test), start at boot, `leak`, a reset of the board in the full profile with the test-only `hw.vchiq.bulk_floor` set; what in the firmware returned old blocks when the window bits were in an entry.
+- HDMI: listening, on the Pi 4, Zero 2 W and Pi 2 B.
+- Pi 2 B: `bulk-test.sh run` on a kernel with 0001 to 0003 only.
 - Boot from power-off and `loader.conf` on every board.
 - Pi 5: reading only, no board run **[R]**; a USB audio card through `snd_uaudio` is the expected route **[U]** (check: a USB card, playback N of N).
