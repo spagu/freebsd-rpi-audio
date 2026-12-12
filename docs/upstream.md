@@ -57,12 +57,12 @@ On `releng/15.2`: applies, nothing of it is there (the port is not in 15.2). On 
 | Change in 0001 | In main? |
 | --- | --- |
 | Log formats `%x` with `(unsigned int)` casts become `%p`, `%ju` (`vchiq_arm.c`, `vchiq_core.c`, `vchiq_kern_lib.c`, `vchiq_2835_arm.c` trace) | Yes, `aa6b871ea77`: `vchiq_arm.c` has no `(unsigned int)` cast left, `vchiq_core.c` has 6, all on sizes, indices and message ids |
-| `vchiq_dsb()` (`dsb(sy)` on arm64) | Yes in effect: main writes the `#if defined(__aarch64__)` at each site (`vchiq_core.c`, `vchiq_core.h`, `vchiq_kmod.c`, `vchiq_2835_arm.c`); no helper macro |
+| `vchiq_dsb()` (`dsb(sy)` on arm64, `dsb()` on armv7) | arm64 only, in effect: main writes the `#if defined(__aarch64__)` at each site (`vchiq_core.c`, `vchiq_core.h`, `vchiq_kmod.c`, `vchiq_2835_arm.c`); no helper macro |
 | Semaphores of the remote events kept outside `REMOTE_EVENT_T` (`remote_event_*` take the semaphore) | Same aim, other design: main keeps the semaphore as an offset in the shared word (`uint32_t event`, `offsetof(VCHIQ_STATE_T, ...)`, `ACTUAL_EVENT_SEM_ADDR`) |
 | `_Static_assert(sizeof(REMOTE_EVENT_T) == 12)` | No |
 | `PAGELIST_T` with `uint32_t` and `uint16_t` fields | Yes, `vchiq_pagelist.h` |
 | `g_cache_line_size` 64 on arm64 | Yes |
-| `remote_event_signal`: `wmb()` before `fired`, full barrier before reading `armed` | Yes on arm64 (`wmb`, then `dsb(sy)`) |
+| `remote_event_signal`: `wmb()` before `fired`, full barrier before reading `armed` (on armv7 `dsb()` through `vchiq_dsb()`) | arm64 only: `wmb`, then `dsb(sy)` under `__aarch64__`. On armv7 main has no barrier between `fired` and `armed`, so the VideoCore can miss the doorbell and leave a `WRITE` unread: the cause of issue #3 on the Pi 2, where the stock armv7 kernel ends 15 to 18 of 45 tones with `EAGAIN` **[M]**; with 0001 8 of 8 and 45 of 45 play **[M]**, and the same fault on main is **[R]** |
 | `machine/fdt.h` not included on arm64 | Yes (`vchiq_kmod.c`) |
 | `vchi_held_msg_release` and `vchi_msg_hold` handle casts (`vchiq_shim.c`) | Yes (`(size_t)`) |
 | Pointer-sized `(uintptr_t)` in `vchiq_init_slots`, `DEBUG_VALUE`, the bulk payload | Yes (`(long)`, `(size_t)`, `uint32_t` payload) |
@@ -122,8 +122,10 @@ On `releng/15.2`: applies after 0001 to 0003. On `main`: six of 20 hunks of `vch
 | `free_pagelist`: `actual` limited to the pagelist length; tail fragment taken from the page where the data ends | No |
 | Pages of a transmit released too (`vm_page_unhold_pages`); no leak on the error paths of `create_pagelist` | No: main releases only for `type != PAGELIST_WRITE`, with `vm_page_unwire` |
 | Empty or over-size bulk refused (`EINVAL`) | No |
-| `hw.vchiq.bulk_debug` (levels 1 to 3, with the search of RAM for the echo at 3), `hw.vchiq.bulk_probe_floor`, `hw.vchiq.bulk_probe_size`, `hw.vchiq.bulk_probe_page`, `hw.vchiq.bulk_probe_count`, `hw.vchiq.bulk_probe_form`, `hw.vchiq.bulk_form`, `hw.vchiq.bulk_alias`, `hw.vchiq.bulk_lowaddr`, `hw.vchiq.bulk_floor`, `hw.vchiq.bulk_floor_uncached`, `hw.vchiq.firmware_memory` | No; all are for this project's tests, not for upstream |
+| Builds on armv7 as well as arm64: `vchiq_dcache_inv` and `vchiq_dcache_wbinv` call the arm64 functions on arm64 and `dcache_inv_poc` and `dcache_wbinv_poc` on armv7; `vchiq_phys_mapped` is `PHYS_IN_DMAP` on arm64 and false on armv7; `bulk_floor_copy` maps pages with `pmap_quick_enter_page`; the RAM reads of `bulk_debug` are skipped on armv7 with a message | No: main's armv7 path is its own code **[R]** |
+| Bulk receives split at 64-byte lines on both architectures (`g_cache_line_size` 64); with 32 on armv7 every receive that started or ended inside a 64-byte line returned wrong data on the Pi 2 **[M]** | No |
+| `hw.vchiq.bulk_debug` (levels 1 to 3, with the search of RAM for the echo at 3; setting 3 takes the probe block in the sysctl write, up to 10 non-sleeping tries, and a refusal is the error of the write), `hw.vchiq.bulk_probe_floor`, `hw.vchiq.bulk_probe_size`, `hw.vchiq.bulk_probe_page`, `hw.vchiq.bulk_probe_count`, `hw.vchiq.bulk_probe_form`, `hw.vchiq.bulk_form`, `hw.vchiq.bulk_alias`, `hw.vchiq.bulk_lowaddr`, `hw.vchiq.bulk_floor`, `hw.vchiq.bulk_floor_uncached`, `hw.vchiq.firmware_memory` | No; all are for this project's tests, not for upstream |
 
-Remains: all of it. 0004 is a replacement of main's bulk path, not an addition: a rebase means choosing between main's long-address-space method and the bounce tag, and rewriting both functions; `vchi_bsd.h` and the 0-byte, tail and unhold fixes are independent and small. The Pi 4 result for 0004 is still open (see [background.md](background.md)), so no part of it is described here as working there.
+Remains: all of it. 0004 is a replacement of main's bulk path, not an addition: a rebase means choosing between main's long-address-space method and the bounce tag, and rewriting both functions; `vchi_bsd.h` and the 0-byte, tail and unhold fixes are independent and small. The final 0004 has run on the Zero 2 W and the Pi 2 B and not on the Pi 4 (the Pi 4 rows are those of 0.2.0, see [test-matrix.md](test-matrix.md)) **[U]** (check: rebuild on the Pi 4 and run `bulk-test.sh` quick, full and abort).
 
 Record of the check: 15.1 and 15.2 contain none of `aa6b871ea77`, `70e73c43a47`, `97e24b41d2d2`; 15.2 has the audio commits `95c04b25323` and `f0778a6f9ba` only as `de60db7469f` and `adf4c3336c3` **[R]**.

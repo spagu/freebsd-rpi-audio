@@ -1,6 +1,6 @@
 # PCM/I2S with DMA (`bcm2835_i2s`)
 
-Issue #1. Marks: **[M]** measured on a board, **[R]** read in a named source, **[U]** unverified, with the check that would settle it. Board: Raspberry Pi 3 Model B (BCM2837), FreeBSD 15.1-RELEASE-p7 arm64 GENERIC, started from the device tree the firmware hands over through U-Boot. Sources: the FreeBSD 15.1 kernel tree (`sys/`) and the vendor documents *BCM2835 ARM Peripherals* (2012) and *BCM2711 ARM Peripherals*. No Linux code or device tree source was used.
+Issue #1. Marks: **[M]** measured on a board, **[R]** read in a named source, **[U]** unverified, with the check that would settle it. Boards: Raspberry Pi 3 Model B (BCM2837) and Pi Zero 2 W, FreeBSD 15.1 arm64 GENERIC, and Pi 2 Model B v1.1 (BCM2836), FreeBSD 15.2 armv7; the device tree is the one the firmware hands over through U-Boot. Sources: the FreeBSD 15.1 kernel tree (`sys/`) and the vendor documents *BCM2835 ARM Peripherals* (2012) and *BCM2711 ARM Peripherals*. No Linux code or device tree source was used.
 
 ## The PCM block
 
@@ -31,7 +31,7 @@ Issue #1. Marks: **[M]** measured on a board, **[R]** read in a named source, **
 - Clock manager window read through the driver (`cm_dump`): pairs at `0x000`-`0x1f8`, holes read `0x0000636d` **[M]**. `0x070` (GP0) and `0x098` read CTL `0x200`, DIV 0, idle; `0x078`, `0x080`, `0x088`, `0x090` run **[M]**.
 - **PCM entry `0x098`** **[M]**: the test sysctl `clock_probe` runs an idle entry from the oscillator (DIVI 8) and toggles `SYNC`. `0x098`: no echo before, echo after, 5 of 5; control `0x070` (GP0, documented): no echo after, 5 of 5; both entries read their old CTL/DIV afterwards. `0x078` was in use and not touched.
 - **DIVF counts 1/4096** **[M]**, not 1/1024 as Table 6-32 says (the field is 12 bits wide). PLLD, MASH 1, 48 000 Hz frames (bit clock 3.072 MHz): with the scale 1024 the polled TX rate is 48 165 Hz, 3 of 3 runs (a 1/4096 reading predicts 48 169 Hz); with 4096 it is 47 996 Hz, 3 of 3. Integer control: oscillator, DIVI 6, 49 996 Hz against 50 000 Hz. So PLLD runs at 500 MHz within 0.01 % **[M]** on this board.
-- Pi 4 and Zero 2 W: entry and scale not measured **[U]**; run `clock_probe` on an idle `0x098` and `tools/i2s-test.sh selftest` there.
+- Zero 2 W **[M]**: `clock_probe` finds the PCM entry at `0x098` 5 of 5 (control entry `0x070` 3 of 3 without echo); DIVF scale 4096 (48 kHz frames give a TX rate of 47 996 Hz); PLLD 500 MHz. Pi 2 B **[M]**: `clock_probe` `0x098` 5 of 5. Pi 4: entry and scale not measured **[U]** (check: `clock_probe` on an idle `0x098` and `tools/i2s-test.sh selftest`).
 
 ## FreeBSD 15.1: `audio_dai` and `audio_soc`
 
@@ -42,7 +42,7 @@ Issue #1. Marks: **[M]** measured on a board, **[R]** read in a named source, **
 
 ## `bcm2835_dma`
 
-- API: `bcm_dma_allocate`, `bcm_dma_free`, `bcm_dma_setup_intr`, `bcm_dma_setup_src/dst(ch, dreq, inc, width)`, `bcm_dma_start(ch, src, dst, len)`, `bcm_dma_length` **[R]** (`bcm2835_dma.h`). One control block per channel, no chaining, no stop call (`bcm_dma_free` aborts and resets), ARM physical addresses converted by `ARMC_TO_VCBUS`, callback from the channel's interrupt thread **[R]** (`bcm2835_dma.c`). Channels 0, 2, 3 are left to the GPU; the node's `brcm,dma-channel-mask` is `0x7f35` on the Pi 3 B **[M]**.
+- API: `bcm_dma_allocate`, `bcm_dma_free`, `bcm_dma_setup_intr`, `bcm_dma_setup_src/dst(ch, dreq, inc, width)`, `bcm_dma_start(ch, src, dst, len)`, `bcm_dma_length` **[R]** (`bcm2835_dma.h`). One control block per channel, no chaining (the ring of `bcm2835_i2s` and `bcm2835_pwmaudio` is a chain of control blocks the drivers own, see Design), no stop call (`bcm_dma_free` aborts and resets), ARM physical addresses converted by `ARMC_TO_VCBUS`, callback from the channel's interrupt thread **[R]** (`bcm2835_dma.c`). Channels 0, 2, 3 are left to the GPU; the node's `brcm,dma-channel-mask` is `0x7f35` on the Pi 3 B **[M]**.
 - The only user in 15.1 is `bcm2835_sdhci`, which also takes its busdma limit from `bcm283x_dmabus_peripheral_lowaddr()` **[R]**. `bcm2835_i2s` is the second; it got channel 5, interrupt `intc0,29` **[M]**.
 
 ## Device tree of the Pi 3 B
@@ -57,17 +57,18 @@ Issue #1. Marks: **[M]** measured on a board, **[R]** read in a named source, **
 - Module `bcm2835_i2s` in `driver/bcm2835_i2s/`, own code against `SYSDIR`, nothing copied. Files: `bcm2835_i2s.c` (newbus), `_hw.c` (clock manager and PCM registers), `_dai.c` (`audio_dai` and DMA), `_test.c` (test sysctls), `_calc.c` (register values, host-tested by `tests/i2s-calc-test.sh`, 100 % lines).
 - Attach: probe on `brcm,bcm2835-i2s` with status okay; the test-only tunable `hw.bcm2835_i2s.attach_disabled=1` also takes the disabled node. Registers from `reg`; clock manager address from the `cprman` node's `reg` (through `/soc` `ranges`), oscillator rate from the node its `clocks` names; pins by `pinctrl-0`, set back to inputs at detach; `OF_device_register_xref` so that `audio_soc` finds the device. Detach refuses (`EBUSY`) while `audio_soc` holds it.
 - Locking: one `MTX_DEF` per unit for registers, ring state and counters. Order: pcm channel lock, then this lock, then the `bcm_dma` lock. The DMA callback drops the lock before it calls `audio_soc`'s handler, which takes the channel lock.
-- DMA: two blocks of 4096 bytes in one busdma buffer below the peripheral limit; DREQ 2, 32-bit writes to `FIFO_A`. The callback of block n starts block n + 1, then `AUDIO_DAI_INTR` refills block n from the pcm buffer (missing data → silence, `underruns`). The channel is allocated at start and freed at stop. A start plays two blocks of silence (about 43 ms at 48 kHz).
+- DMA: a chain of four control blocks of 4096 bytes each in one busdma buffer below the peripheral limit (`driver/common/bcm_dmaring.c`, shared with `bcm2835_pwmaudio`); DREQ 2, 32-bit writes to `FIFO_A`. The last block names the first, so the channel runs without a restart between blocks. A callout reads the control block address the channel is on and `AUDIO_DAI_INTR` refills the blocks the DMA has finished from the pcm buffer (missing data → silence, `underruns`). The channel is taken at attach; the first start after `bcm_dma_allocate()` resets it. Sysctls `tx_error_block`, `dma_channel`, `bad_cb`, `dma_errors`.
 - Clock: CPU as master uses entry `0x098`, PLLD (500 MHz), MASH 1, DIVF scale 4096; bit clock = 64 × rate (two 32-clock slots), 8 to 192 kHz. As slave the entry is not touched. All four are sysctls and loader tunables (`hw.bcm2835_i2s.cm_offset`, `clock_source`, `mash`, `divf_scale`).
 - Capture through PDM is its own step after I2S capture, not in the first version (YAGNI, and no microphone to test with): RX DMA on DREQ 3 into a second ring, `PDME`/`PDMN` from the format `pdm` that `audio_soc` passes (`AUDIO_DAI_FORMAT_PDM`), bit clock 3.072 MHz for 48 kHz, then the software decimation by 4 or 2 with droop and DC correction in the driver before the words reach the pcm buffer as signed 16-bit samples. The divider for 3.072 MHz is the one the playback path already computes and measured (48 kHz × 64).
-- First version: playback, `AFMT_S16_LE` (packed) and `AFMT_S32_LE` stereo, formats I2S, left and right justified, DSP A and B, both inversions, all four clock roles. Not in it: capture, PDM, MCLK output (the block has no MCLK pin), a control-block chain without the restart gap, Pi 4 and Zero 2 W constants.
+- First version: playback, `AFMT_S16_LE` (packed) and `AFMT_S32_LE` stereo, formats I2S, left and right justified, DSP A and B, both inversions, all four clock roles. Not in it: capture, PDM, MCLK output (the block has no MCLK pin), Pi 4 constants. On armv7 the module carries `audio_dai_if.c` (the armv7 kernel has no `audio_soc`), so it attaches there and its test sysctls work, but no pcm device is formed.
 
-## What runs on the Pi 3 B
+## What runs on the boards
 
-Built with `-Werror` on the board (`make all`: `vchiq`, `bcm2835_audio`, `bcm2835_i2s`) **[M]**. With the stock device tree:
+Built with `-Werror` on the Pi 3 B, the Zero 2 W and the Pi 2 B (armv7) **[M]**. Pi 3 B with the stock device tree:
 
 - Loaded without the tunable: no device, 1 of 1 **[M]**. With `attach_disabled=1`: `bcm2835_i2s0`, FIFO `0x3f203004`, clock manager `0x3f101000`, oscillator 19 200 000 Hz, pins 18 to 21 `alt0` **[M]**.
-- `tools/i2s-test.sh selftest` (no wiring) **[M]**: selftest 1 (SYNC needs the clock, FIFO accepts 32 words, polled TX and RX rates within 0.5 % of the clock, RX reads 0 in every word since DIN is pulled low, no FIFO error) and selftest 3 (DMA ring at the clock's rate within 10 %, no TX error). 48 kHz 40 of 40 runs, 44.1 kHz 12 of 12, 8 kHz 6 of 6 (25 blocks in 3.08 s), 96 kHz 23 of 24, 192 kHz 13 of 14. The three failures are one TX FIFO error each in a DMA run; whether at the start or at a block change is **[U]** (count `tx_errors` per block in a longer run).
+- `tools/i2s-test.sh selftest` (no wiring) **[M]**: selftest 1 (SYNC needs the clock, FIFO accepts 32 words, polled TX and RX rates within 0.5 % of the clock, RX reads 0 in every word since DIN is pulled low, no FIFO error) and selftest 3 (DMA ring at the clock's rate within 10 %, no TX error). With the chain of control blocks: 260 of 260 runs at 48, 96 and 192 kHz over 3 loads, no TX FIFO error. With the per-block ring before it: 48 kHz 10 of 10, 96 kHz 28 of 30, 192 kHz 4 of 30, every error right after block 2.
+- Zero 2 W **[M]**: attaches with the test tunable, and without it after `dtparam=i2s=on` (node status `okay`); self-test 18 of 18 at 48, 96 and 192 kHz with the tunable and 18 of 18 with the node enabled. The node alone creates no pcm. Pi 2 B **[M]**: attaches with the tunable, self-test 20 of 20.
 - Reload: 10 of 10 unload/load cycles with a clean DMA run and pins back to `input` after each unload **[M]**.
 - Loop-back without the jumper: 0 of 1 (no word received, as expected) **[M]**.
 - Through `audio_soc` with a codec: not run **[U]**; needs the overlay below.
@@ -105,7 +106,7 @@ Built with `-Werror` on the board (`make all`: `vchiq`, `bcm2835_audio`, `bcm283
 ## Open
 
 - DAC playback heard through `audio_soc` **[U]**: owner steps 2 and 3.
-- TX errors at 96 and 192 kHz (3 in 38 DMA runs) **[M]**, cause **[U]**; a chained ring would need control-block chaining that `bcm_dma` does not offer (a patch, or a ring of control blocks owned by the driver).
 - Capture (DREQ 3) and PDM microphones: not written; PDM needs a microphone on the header (section "PDM microphones") **[U]**.
-- Pi 4 (BCM2711, peripherals at `0xfe000000`) and Zero 2 W: not run **[U]**.
+- Pi 4 (BCM2711, peripherals at `0xfe000000`): not run **[U]**.
+- Loop-back with the jumper (owner step 1) **[U]**.
 - Whether the PCM outputs are driven while `EN` is clear **[U]**: measure pin 12 with a scope after unload.

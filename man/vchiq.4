@@ -15,7 +15,7 @@ vchiq_load="YES"
 or load it once the local file systems are mounted, with
 .Xr rc.conf 5 :
 .Bd -literal -offset indent
-sysrc kld_list+="vchiq"
+kld_list+=" vchiq"
 .Ed
 .Pp
 The driver is not part of
@@ -94,7 +94,10 @@ When set to 3 (test only), the driver does all that 2 does, and every
 transmit names the probe block described under
 .Va hw.vchiq.bulk_probe_floor
 in its page entries in place of its data, which are not sent.
-The first time a transmit needs the block the driver takes it, fills it so
+Setting the sysctl to 3 takes the block in the write, with up to 10
+non-sleeping tries; when none succeeds the write returns an error and says so on
+the console.
+The driver fills the block so
 that every 32-bit word holds its own physical address, and prints
 .Dq probe block phys A..B (N pages), every word holds its own physical address .
 The block stays until

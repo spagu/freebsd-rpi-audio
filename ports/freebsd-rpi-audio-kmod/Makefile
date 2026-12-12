@@ -1,6 +1,6 @@
 PORTNAME=	freebsd-rpi-audio-kmod
 DISTVERSIONPREFIX=	v
-DISTVERSION=	0.2.0
+DISTVERSION=	0.3.0
 CATEGORIES=	audio
 
 MAINTAINER=	spagu@users.noreply.github.com

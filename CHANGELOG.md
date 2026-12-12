@@ -4,11 +4,36 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
+Raspberry Pi 2 Model B (armv7) and Pi Zero 2 W join the Pi 4 and Pi 3 B as measured boards. `bcm2835_i2s` and `bcm2835_pwmaudio` share a DMA ring of control blocks, `bcm2835_pwmaudio` gets a volume control and runs on the Pi 2, and the cause of issue #3 (the stock armv7 kernel cutting tones short) is found. Open in this release: `bcm2835_pwmaudio` sets the gap flags of the PWM FIFO in every pump pass in some boots (the rate stays within 0.06%, no underruns, cause unknown), and after detach it leaves the PWM clock stopped, so `bcm2835_audio` to the jack returns `EAGAIN` until a restart. The final patch 0004 has not run on the Pi 4. What was run on which board: `docs/test-matrix.md`.
+
 ### Added
-- Builds against FreeBSD 15.2 as well as 15.1 (build VM, aarch64: `make all` gives the four modules with `-Werror` against the kernel sources of each release; not loaded on a board under 15.2 yet). `tools/prepare-src.sh` applies `patches/compat/*.patch` first, each only to a tree it applies to: `compat/0001-audio-release-15.2.patch` brings `bcm2835_audio_release()` of 15.2 back to the 15.1 form, so `0003-vchiq-detach.patch` applies unchanged and the patched function is the same on both releases. `driver/vchiq/Makefile` lists `vnode_if.h`, which `sys/mount.h` of 15.2 pulls in. Host test: three new cases in `tests/prepare-src-test.sh` (14 of 14).
+- Builds against FreeBSD 15.2 as well as 15.1 (build VM, aarch64: `make all` gives the four modules with `-Werror` against the kernel sources of each release). `tools/prepare-src.sh` applies `patches/compat/*.patch` first, each only to a tree it applies to: `compat/0001-audio-release-15.2.patch` brings `bcm2835_audio_release()` of 15.2 back to the 15.1 form, so `0003-vchiq-detach.patch` applies unchanged and the patched function is the same on both releases. `driver/vchiq/Makefile` lists `vnode_if.h`, which `sys/mount.h` of 15.2 pulls in. Host test: three new cases in `tests/prepare-src-test.sh` (14 of 14).
+- `bcm2835_pwmaudio` volume control through the mixer (`vol`, each side, software scaling). Ramps of 5.3 ms up to mid level at the start of a stream and down at its end; sysctls `gaps_first` and `gaps_stop`.
+- `bcm2835_pwmaudio` on the Raspberry Pi 2 Model B (`raspberrypi,2-model-b`): jack on GPIO 40 and 45 in ALT0. The module depends on `bcm2835_clkman`, which the armv7 GENERIC kernel has as `bcm283x_clkman.ko`.
+- `bcm2835_i2s` loads and attaches on armv7 (it carries `audio_dai_if.c` there, the armv7 kernel has no `audio_soc`, so no pcm device is formed from a sound card node). New sysctls `tx_error_block`, `dma_channel`, `bad_cb`, `dma_errors`.
+- `driver/common/bcm_dmaring.c` and `bcm_dmaring_ch.c`: DMA ring shared by both modules, a chain of four control blocks of 4096 bytes refilled by a callout. Host test `tests/dmaring-test.sh` 18 of 18, 100% of the lines.
+- `tools/cycle-test.sh -m module` (default `bcm2835_audio`) runs the load, play and leak checks for `bcm2835_pwmaudio` too.
+- `tools/bulk-test`: option `-o offset` (0 to 4095) and profile `aligned` (nine sizes at three offsets, all multiples of 64 bytes); `bulk-test.sh` passes `-p aligned` and `-o` through. The receive buffer is filled before each receive with a stream of its own, and a failure with an untouched buffer says "receive buffer untouched".
+- `ports/freebsd-rpi-audio-kmod` installs all four modules.
+
+### Changed
+- `bcm2835_pwmaudio`: every load starts at volume 75 of 100 (before, the samples were played at full scale).
+- `bcm2835_i2s`: the DMA ring is a chain of control blocks owned by the driver; the DMA channel is taken at attach, and the first start after `bcm_dma_allocate()` resets the channel.
+- `patches/0004-vchiq-bulk.patch` builds on armv7 as well as arm64. Bulk receives are split at 64-byte lines on both architectures.
+- `patches/0004-vchiq-bulk.patch`: `hw.vchiq.bulk_debug` 3 takes the probe block when the sysctl is set, with up to 10 non-sleeping tries; a refusal is the error of the write.
+- `tools/boot-check.sh` reads `kld_list` from `/etc/rc.conf` and `/etc/rc.conf.local` and needs no `sysrc`; its hint is the line to add to `/etc/rc.conf`, printed only for the modules that are missing. `tools/play-test.sh` prints the stream counters as they are after the tone.
+- `docs/background.md`, `docs/i2s.md`, `docs/pwm-audio.md`, `docs/upstream.md`, `docs/plan.md`, `docs/test-matrix.md`, the manual pages and `README.md` follow.
+
+### Fixed
+- Issue #3, Raspberry Pi 2 Model B on the stock 15.2 armv7 kernel: tones end early with `EAGAIN` (27 of 45 tones played to the end right after a boot, 30 of 45 after seven minutes). `remote_event_signal()` sets `fired` and reads `armed` with no barrier between them, so the VideoCore can miss the doorbell and leave a `WRITE` unread. Patch 0001 has the barrier; FreeBSD main has it only under `__aarch64__`. A kernel built with patches 0001 to 0004 played 8 of 8 tones right after boot and 45 of 45 on the jack in two boots. The modules cannot replace the drivers there, because armv7 GENERIC contains them: the fix needs a kernel built with the patches.
+- `patches/0004-vchiq-bulk.patch`: with a cache line of 32 bytes on armv7 every receive that started or ended inside a 64-byte line returned wrong data on the Pi 2.
+- `bcm2835_i2s`: no TX FIFO errors at 96 and 192 kHz (260 of 260 self-tests at 48, 96 and 192 kHz on the Pi 3 B; before 96 kHz passed 28 of 30 and 192 kHz 4 of 30).
 
 ### Documentation
-- `docs/background.md`: Pi 2 Model B v1.1 on the stock armv7 kernel: `pcm0` attaches without these modules, the first tones after a boot end early with `EAGAIN`, later ones play.
+- `docs/background.md`: Pi 2 Model B paragraph rewritten with the explained cause; Zero 2 W facts for bulk transfers, the probe block and start at boot.
+- `docs/pwm-audio.md`: the PWM FIFO holds 16 words (the text said 8); who sets the PWM enable bits (the first tone to the jack through `bcm2835_audio`, a restart frees the block), the listening commands for the owner.
 
 ## [0.2.0] - 2026-12-12
 

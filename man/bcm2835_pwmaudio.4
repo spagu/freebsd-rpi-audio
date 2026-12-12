@@ -195,6 +195,11 @@ Whether the start and stop ramps are silent has not been checked by
 listening.
 Which output is left is taken from the order of the FIFO words and has not
 been checked by listening.
+After the module detaches the PWM clock stays stopped, and
+.Xr bcm2835_audio 4
+playing to the jack returns
+.Er EAGAIN
+until a restart.
 Loading
 .Xr bcm2835_audio 4
 and playing to the jack at the same time is not supported; what the
