@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `bcm2835_i2s.ko` (issue #1): own driver for the PCM/I2S block in `driver/bcm2835_i2s/`, built against `SYSDIR` (shared settings now in `driver/common.mk`, also used by `driver/vchiq.mk`). CPU side of `audio_dai` for `audio_soc`: playback of signed 16 and 32 bit stereo, 8 to 192 kHz, I2S, left and right justified, DSP A/B, every polarity and clock role; DMA ring of two 4096-byte blocks on DREQ 2 through `bcm_dma`; clock from the clock manager entry `0x098`, PLLD, MASH 1, DIVF scale 4096. Test-only tunable `hw.bcm2835_i2s.attach_disabled` and sysctls `cm_dump`, `clock_probe`, `selftest`, `result`. **[M]** Pi 3 B: builds with `-Werror`; no attach on the stock device tree without the tunable, 1 of 1; `clock_probe` finds the PCM entry at `0x098` 5 of 5 (GP0 control 5 of 5 negative); frame rates match a DIVF scale of 4096, not 1024 (48 165 Hz against 47 996 Hz, 3 of 3 each); `tools/i2s-test.sh selftest` 48 kHz 40 of 40, 44.1 kHz 12 of 12, 8 kHz 6 of 6, 96 kHz 23 of 24, 192 kHz 13 of 14 (each failure one TX FIFO error in a DMA run); 10 of 10 reload cycles with pins back to inputs. Not run: playback through a codec, loop-back (needs a jumper). Capture and PDM not written.
+- `tools/i2s-test.sh` (selftest and loop-back runs judged from the result lines) with host test `tests/i2s-test-test.sh` (22 of 22), and `tests/i2s-calc-test.sh` for the register and divider helpers (32 of 32, 100 % lines, self-check); both in `make test`.
+- `docs/i2s.md`: reconnaissance (PCM registers, DREQ 2/3, pins, PDM input of section 8.6, the clock manager and what `bcm2835_clkman` lacks, `audio_dai`/`audio_soc` and their implementers, `bcm2835_dma` and its one user, the Pi 3 B device tree), design, measurements and owner steps. `man/bcm2835_i2s.4`; README section; `docs/plan.md` parts table.
 ## [0.1.0] - 2026-12-12
 
 First release: `vchiq` and `bcm2835_audio` as loadable modules for FreeBSD 15.1 GENERIC on arm64, patches 0001 to 0004, manual pages, install target and test tools. What was run on which board: `docs/test-matrix.md`.

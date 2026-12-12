@@ -1,0 +1,144 @@
+.\" Manual page for the bcm2835_i2s module built by this repository.
+.Dd December 11, 2026
+.Dt BCM2835_I2S 4
+.Os
+.Sh NAME
+.Nm bcm2835_i2s
+.Nd PCM/I2S interface of the BCM2835 family with DMA
+.Sh SYNOPSIS
+To load the driver as a module at boot time, place the following line in
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+bcm2835_i2s_load="YES"
+.Ed
+.Pp
+The
+.Pa .ko
+file must be in
+.Pa /boot/modules ,
+where
+.Ic make install
+puts it.
+.Sh DESCRIPTION
+The
+.Nm
+driver is the CPU side of a
+.Li simple-audio-card
+link for
+.Xr sound 4 :
+the
+.Li audio_soc
+driver of the kernel finds it through the
+.Li sound-dai
+property of the card's
+.Li simple-audio-card,cpu
+node and creates the
+.Xr pcm 4
+device; the codec is another node of the card.
+.Pp
+The driver plays only.
+It accepts 8000 to 192000 Hz, two channels, signed 16 bit and signed
+32 bit little endian, and the link formats I2S, left justified, right
+justified, DSP A and DSP B with either polarity and every clock role.
+As bit clock master it drives 64 clocks per frame from the PLLD source of
+the clock manager.
+Samples go to the PCM FIFO by DMA (DREQ 2) in blocks of 4096 bytes; the
+first two blocks of a stream are silence.
+.Pp
+The pins of the node's
+.Li pinctrl-0
+(GPIO18 to 21 on the boards' header) are set to the PCM function at attach
+and back to inputs at detach.
+The device cannot be detached while
+.Li audio_soc
+uses it.
+.Sh HARDWARE
+The driver attaches to device tree nodes compatible with
+.Li brcm,bcm2835-i2s
+whose status is
+.Dq okay .
+The firmware of the Raspberry Pi boards marks the node disabled unless
+.Li dtparam=i2s=on
+is in
+.Pa config.txt .
+It has been run on the Raspberry Pi 3 Model B, through its test sysctls
+only; the Raspberry Pi 4 and Zero 2 W have not been run.
+.Sh LOADER TUNABLES
+.Bl -tag -width indent
+.It Va hw.bcm2835_i2s.attach_disabled
+Test only.
+When 1, the driver also attaches to a disabled node.
+Default 0.
+.It Va hw.bcm2835_i2s.cm_offset
+.It Va hw.bcm2835_i2s.clock_source
+.It Va hw.bcm2835_i2s.mash
+.It Va hw.bcm2835_i2s.divf_scale
+Initial values of the sysctl variables of the same names.
+.El
+.Sh SYSCTL VARIABLES
+These are per unit; the examples use unit 0.
+.Bl -tag -width indent
+.It Va dev.bcm2835_i2s.0.cm_offset
+Offset of the PCM clock manager CTL register in the clock manager window.
+Default
+.Li 0x98 ,
+measured on the Raspberry Pi 3 Model B.
+.It Va dev.bcm2835_i2s.0.clock_source
+Clock manager source: 1 oscillator (rate from the device tree), 6 PLLD
+(500 MHz).
+Default 6.
+.It Va dev.bcm2835_i2s.0.mash
+MASH stages of the fractional divider, 0 to 3.
+Default 1.
+.It Va dev.bcm2835_i2s.0.divf_scale
+Value of the divider's fractional field that adds 1 to the divisor.
+Default 4096, measured; the datasheet says 1024.
+.It Va dev.bcm2835_i2s.0.osc_hz
+Read only.
+Oscillator rate from the device tree.
+.It Va dev.bcm2835_i2s.0.speed
+Frame rate of the next start; also set by the pcm channel.
+.It Va dev.bcm2835_i2s.0.blocks
+Read only.
+DMA blocks played.
+.It Va dev.bcm2835_i2s.0.tx_errors
+Read only.
+TX FIFO underruns latched by the block.
+.It Va dev.bcm2835_i2s.0.underruns
+Read only.
+Blocks the pcm buffer did not fill; the rest was silence.
+.It Va dev.bcm2835_i2s.0.cm_dump
+Test only, read only.
+Clock manager CTL/DIV pairs from 0x000 to 0x1f8 that do not read 0.
+.It Va dev.bcm2835_i2s.0.clock_probe
+Test only, write only.
+An offset: if that CTL is idle, runs it from the oscillator, reports in
+.Va result
+whether the PCM block's SYNC bit is echoed, and writes the old CTL and DIV
+back.
+.It Va dev.bcm2835_i2s.0.selftest
+Test only, write only.
+1: SYNC, FIFO depth and polled TX and RX rates; 2: loop-back from DOUT to
+DIN (needs a jumper); 3: the DMA ring for at least 24 blocks.
+Refused while playing or while
+.Li audio_soc
+uses the device.
+.It Va dev.bcm2835_i2s.0.result
+Read only.
+The line of the last probe or self-test.
+.El
+.Sh FILES
+.Bl -tag -width ".Pa /boot/modules/bcm2835_i2s.ko" -compact
+.It Pa /boot/modules/bcm2835_i2s.ko
+the module
+.El
+.Sh SEE ALSO
+.Xr pcm 4 ,
+.Xr sound 4 ,
+.Xr loader.conf 5
+.Sh BUGS
+Capture and PDM input are not implemented.
+At 96 and 192 kHz a DMA run sometimes latches one TX FIFO error: the DMA
+engine of the kernel runs one control block per transfer, and the next
+block starts from the completion interrupt.
+Playback through a codec has not been run.

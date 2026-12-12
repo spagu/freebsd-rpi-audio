@@ -44,7 +44,7 @@ sysctl dev.pcm.0.dest=1        # 0 auto, 1 headphone jack, 2 HDMI
 Install and start at boot (as root):
 
 ```sh
-make install                   # modules to /boot/modules, vchiq(4) and bcm2835_audio(4) to /usr/local/share/man
+make install                   # modules to /boot/modules, vchiq(4), bcm2835_audio(4), bcm2835_i2s(4) to /usr/local/share/man
 sysrc kld_list+="vchiq bcm2835_audio"
 sh tools/boot-check.sh         # after the next boot, before loading anything by hand: "7 of 7 passed"
 ```
@@ -82,13 +82,25 @@ tools/bulk-test -M 64 -v -V              # client alone: print the service's mes
 
 `make` copies the needed files out of `SYSDIR` into `driver/src` and applies `patches/*.patch` there; `SYSDIR` is not changed. Host tests: `make test` (GNU or BSD make, includes `tests/sysctl-docs-test.sh`, which compares the sysctls of the patches with `man/vchiq.4`; `all`, `install`, `deinstall` and `clean` need BSD make on the board).
 
+## PCM/I2S (`bcm2835_i2s`)
+
+A third module, our own code, drives the SoC's PCM/I2S block with DMA as the CPU side of a `simple-audio-card` link, for I2S DACs on the header (issue #1). On the Pi 3 B it builds with `-Werror`, attaches (with the test tunable, since the stock device tree disables the node) and passes its self-tests without wiring: the PCM clock entry (`0x098`) and the divider's fractional scale (1/4096, not the datasheet's 1/1024) were measured there. Playback through a codec, capture and PDM microphones are not done; details, owner steps (loop-back jumper, `dtparam=i2s=on`, overlay) in [docs/i2s.md](docs/i2s.md).
+
+```sh
+kenv hw.bcm2835_i2s.attach_disabled=1          # test only, stock device tree
+kldload ./driver/bcm2835_i2s/bcm2835_i2s.ko
+sh tools/i2s-test.sh -n 10 selftest            # no wiring
+sh tools/i2s-test.sh -n 5 loopback             # jumper header pin 40 to pin 38
+```
+
 ## Documents
 
 - [docs/background.md](docs/background.md): what the boards show and what the FreeBSD sources hold.
 - [docs/upstream.md](docs/upstream.md): the history of this code in FreeBSD, why arm64 GENERIC lacks it, and how the patches relate to FreeBSD main.
 - [docs/test-matrix.md](docs/test-matrix.md): what was run on which board for 0.1.0, with counts.
 - [docs/plan.md](docs/plan.md): steps, constraints, open questions.
-- [man/](man/): `vchiq(4)` and `bcm2835_audio(4)`.
+- [docs/i2s.md](docs/i2s.md): the PCM/I2S block, its clock, DMA, PDM input, `audio_dai`, and the design of `bcm2835_i2s`.
+- [man/](man/): `vchiq(4)`, `bcm2835_audio(4)` and `bcm2835_i2s(4)`.
 - [patches/](patches/): the changes the FreeBSD sources need, against 15.1.
 
 ## Install from the freebsd-rpi package repository
