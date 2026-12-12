@@ -21,6 +21,7 @@ test:
 	sh tests/bulk-probe-test.sh
 	sh tests/i2s-calc-test.sh
 	sh tests/i2s-test-test.sh
+	sh tests/pwmaudio-test.sh
 	sh tests/sysctl-docs-test.sh
 
 all install deinstall clean:

@@ -1,4 +1,4 @@
-# Shared by vchiq and bcm2835_audio.
+# Shared by the VCHIQ modules (vchiq, bcm2835_audio).
 #
 # The sources come from the FreeBSD tree in SYSDIR.  tools/prepare-src.sh
 # copies them to driver/src and applies patches/*.patch there; SYSDIR is
