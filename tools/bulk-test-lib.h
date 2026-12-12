@@ -19,10 +19,11 @@
 #define BULK_TIMEOUT_DEFAULT	10	/* seconds per transfer */
 #define BULK_ABORT_ROUNDS	5
 #define BULK_CANARY		0xc3
-#define BULK_POISON		0x5a
+#define BULK_ALIGN		64	/* cache line of the aligned profile */
+#define BULK_POISON_SALT	0xa5a5a5a5u
 
 enum BulkMode { BULK_MODE_RUN, BULK_MODE_ABORT, BULK_MODE_PROBE };
-enum BulkProfile { BULK_PROFILE_QUICK, BULK_PROFILE_FULL };
+enum BulkProfile { BULK_PROFILE_QUICK, BULK_PROFILE_FULL, BULK_PROFILE_ALIGNED };
 
 struct BulkOptions {
 	enum BulkMode mode;
@@ -33,6 +34,8 @@ struct BulkOptions {
 	unsigned rounds;	/* abort rounds */
 	unsigned timeoutSec;
 	size_t maxSize;		/* cases above this size are left out */
+	int hasOffset;		/* -o given: one start offset for every size */
+	size_t offset;
 	int txOnly;		/* no echo: transmit only */
 	int verify;		/* ask the service to check what it gets */
 	int verbose;
@@ -71,9 +74,10 @@ void bulkDefaults(struct BulkOptions *o);
 
 /*
  * Parses argv (argv[0] is skipped).  Returns 0, or -1 with a message in
- * err.  Options: -m run|abort|probe, -p quick|full, -s fourcc, -d device,
- * -r repeat, -a rounds, -t seconds, -M maxBytes, -x (transmit only),
- * -V (verify field set), -v.
+ * err.  Options: -m run|abort|probe, -p quick|full|aligned, -s fourcc,
+ * -d device, -r repeat, -a rounds, -t seconds, -M maxBytes, -o offset (below
+ * a page; zero is allowed; a multiple of 64 with the aligned profile),
+ * -x (transmit only), -V (verify field set), -v.
  */
 int bulkParseArgs(int argc, char **argv, struct BulkOptions *o,
     char *err, size_t errLen);
@@ -81,7 +85,10 @@ int bulkParseArgs(int argc, char **argv, struct BulkOptions *o,
 /* The service fourcc as VCHIQ_MAKE_FOURCC builds it. */
 int bulkFourcc(const char *name);
 
-/* Fills out with the sizes x offsets of the profile; returns the count. */
+/* Fills out with the sizes x offsets of the profile (the one offset of -o
+ * when given); returns the count.  The aligned profile has only sizes that
+ * are multiples of 64 and offsets that are multiples of 64, so a transfer
+ * needs no bounce page for a partial cache line. */
 size_t bulkBuildCases(const struct BulkOptions *o, struct BulkCase *out,
     size_t cap);
 
@@ -99,6 +106,14 @@ int bulkMessageLine(char *out, size_t n, const uint8_t *data, size_t size);
  * shifted or truncated copy differs. */
 uint8_t bulkPatternByte(uint32_t seed, size_t i);
 void bulkFill(uint8_t *buf, size_t len, uint32_t seed);
+
+/* Fills a receive buffer with the poison of one run: a stream of its own
+ * (never the transmit pattern of that seed, and different for every seed), so
+ * what a scan of RAM finds in a receive buffer is not an echo left by an
+ * earlier run.  bulkPoisonDiff gives the first byte that is not poison, or
+ * len when the buffer is untouched. */
+void bulkPoisonFill(uint8_t *buf, size_t len, uint32_t seed);
+size_t bulkPoisonDiff(const uint8_t *got, size_t len, uint32_t seed);
 
 /* Index of the first byte where got differs from the pattern, or len. */
 size_t bulkFirstDiff(const uint8_t *got, size_t len, uint32_t seed);

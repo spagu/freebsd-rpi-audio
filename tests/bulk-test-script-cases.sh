@@ -42,6 +42,16 @@ case_options_reach_client() {
 	grep -q "^-m run -p full -r 3 -s func -t 4 -x$" "$STUB_DIR/client.args"
 }
 
+case_aligned_offset_reaches_client() {
+	setup
+	run -p aligned -o 64 run
+	[ $rc -eq 0 ] &&
+		grep -q "^-m run -p aligned -r 1 -o 64 -s echo -t 10 *$" "$STUB_DIR/client.args"
+	setup
+	run -o 0 run
+	grep -q "^-m run -p quick -r 1 -o 0 -s echo -t 10 *$" "$STUB_DIR/client.args"
+}
+
 case_client_failure() {
 	setup
 	echo 1 > "$STUB_DIR/client.rc"
@@ -143,7 +153,8 @@ case_bad_arguments() {
 	setup
 	for args in "" "bogus" "run extra" "-p slow run" "-r 0 run" "-r x run" \
 	    "-a 0 abort" "-t 0 run" "-w x run" "-w -1 run" "-s ab run" \
-	    "-s abcde run" "-z run"; do
+	    "-s abcde run" "-z run" "-o x run" "-o 4096 run" "-o -1 run" \
+	    "-o 3 -p aligned run" "-p aligned -o 3 run"; do
 		# shellcheck disable=SC2086
 		run $args
 		[ $rc -eq 64 ] || return 1

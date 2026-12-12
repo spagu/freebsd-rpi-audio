@@ -60,6 +60,8 @@ setText(struct BulkOptions *o, char opt, const char *v, char *err,
 			o->profile = BULK_PROFILE_QUICK;
 		else if (strcmp(v, "full") == 0)
 			o->profile = BULK_PROFILE_FULL;
+		else if (strcmp(v, "aligned") == 0)
+			o->profile = BULK_PROFILE_ALIGNED;
 		else
 			return (fail(err, errLen, "unknown profile", v));
 	} else if (opt == 's') {
@@ -95,6 +97,25 @@ setNumber(struct BulkOptions *o, char opt, const char *v, char *err,
 	return (0);
 }
 
+/* Applies -o: a start offset inside a page; zero is allowed. */
+static int
+setOffset(struct BulkOptions *o, const char *v, char *err, size_t errLen)
+{
+	char *end;
+	unsigned long n;
+
+	if (*v < '0' || *v > '9')
+		return (fail(err, errLen, "not a number", v));
+	n = strtoul(v, &end, 10);
+	if (*end != '\0')
+		return (fail(err, errLen, "not a number", v));
+	if (n >= BULK_PAGE)
+		return (fail(err, errLen, "offset is not below a page", v));
+	o->hasOffset = 1;
+	o->offset = (size_t)n;
+	return (0);
+}
+
 int
 bulkParseArgs(int argc, char **argv, struct BulkOptions *o, char *err,
     size_t errLen)
@@ -113,13 +134,17 @@ bulkParseArgs(int argc, char **argv, struct BulkOptions *o, char *err,
 			o->verbose = 1;
 		} else if (a[1] == 'V') {
 			o->verify = 1;
-		} else if (strchr("mpsdratM", a[1]) != NULL) {
+		} else if (strchr("mpsdratMo", a[1]) != NULL) {
 			if (i + 1 >= argc)
 				return (fail(err, errLen, "missing value for",
 				    a));
-			rc = strchr("mpsd", a[1]) != NULL ?
-			    setText(o, a[1], argv[i + 1], err, errLen) :
-			    setNumber(o, a[1], argv[i + 1], err, errLen);
+			if (strchr("mpsd", a[1]) != NULL)
+				rc = setText(o, a[1], argv[i + 1], err, errLen);
+			else if (a[1] == 'o')
+				rc = setOffset(o, argv[i + 1], err, errLen);
+			else
+				rc = setNumber(o, a[1], argv[i + 1], err,
+				    errLen);
 			if (rc != 0)
 				return (-1);
 			i++;
@@ -127,5 +152,9 @@ bulkParseArgs(int argc, char **argv, struct BulkOptions *o, char *err,
 			return (fail(err, errLen, "unknown option", a));
 		}
 	}
+	if (o->profile == BULK_PROFILE_ALIGNED && o->hasOffset &&
+	    o->offset % BULK_ALIGN != 0)
+		return (fail(err, errLen,
+		    "the aligned profile needs a multiple of 64 for", "-o"));
 	return (0);
 }

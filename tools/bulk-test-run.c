@@ -36,6 +36,32 @@ checkReceive(const struct Buffer *b, const struct BulkCase *c, uint32_t seed,
 	return (NULL);
 }
 
+/*
+ * Transmits, then (unless -x) fills the receive buffer with the poison of
+ * this run and receives; returns NULL when the data came back intact, else
+ * the reason.  *received says that the receive was queued and ended.
+ */
+static const char *
+transfer(unsigned handle, const struct Buffer *tx, const struct Buffer *rx,
+    const struct BulkCase *c, uint32_t seed, size_t *at, int *received)
+{
+	int err;
+
+	if (vcConfigure(handle, c->size) != 0)
+		return ("configuration failed");
+	err = vcBulk(handle, VCHIQ_IOC_QUEUE_BULK_TRANSMIT, tx->data, c->size);
+	if (err != 0)
+		return (strerror(err));
+	if (bulkOpt.txOnly)
+		return (NULL);
+	bulkPoisonFill(rx->data, c->size, seed);
+	err = vcBulk(handle, VCHIQ_IOC_QUEUE_BULK_RECEIVE, rx->data, c->size);
+	if (err != 0)
+		return (strerror(err));
+	*received = 1;
+	return (checkReceive(rx, c, seed, at));
+}
+
 /* One run: open, configure, transmit, receive, compare. */
 static int
 runCase(const struct BulkCase *c, uint32_t seed)
@@ -44,28 +70,17 @@ runCase(const struct BulkCase *c, uint32_t seed)
 	const char *what = NULL;
 	size_t at = 0;
 	unsigned handle;
-	int err, ok = 0;
+	int ok = 0, received = 0;
 
 	if (bulkBufferAlloc(&tx, c) != 0 || bulkBufferAlloc(&rx, c) != 0) {
 		printf("out of memory\n");
 		return (0);
 	}
 	bulkFill(tx.data, c->size, seed);
-	memset(rx.data, BULK_POISON, c->size);
 	handle = vcOpenService();
 	if (handle != NO_HANDLE) {
-		if (vcConfigure(handle, c->size) != 0)
-			what = "configuration failed";
-		else if ((err = vcBulk(handle, VCHIQ_IOC_QUEUE_BULK_TRANSMIT,
-		    tx.data, c->size)) != 0)
-			what = strerror(err);
-		else if (bulkOpt.txOnly)
-			ok = 1;
-		else if ((err = vcBulk(handle, VCHIQ_IOC_QUEUE_BULK_RECEIVE,
-		    rx.data, c->size)) != 0)
-			what = strerror(err);
-		else if ((what = checkReceive(&rx, c, seed, &at)) == NULL)
-			ok = 1;
+		what = transfer(handle, &tx, &rx, c, seed, &at, &received);
+		ok = what == NULL;
 		/* A service the firmware may still use is not closed. */
 		if (!vcStuck())
 			vcCloseService(handle);
@@ -74,6 +89,9 @@ runCase(const struct BulkCase *c, uint32_t seed)
 	}
 	if (!ok)
 		printf("  %s %zu\n", what, at);
+	if (!ok && received &&
+	    bulkPoisonDiff(rx.data, c->size, seed) == c->size)
+		printf("  receive buffer untouched\n");
 	if (!ok && at < c->size && rx.data[at] != bulkPatternByte(seed, at)) {
 		char line[128];
 
