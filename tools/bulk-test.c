@@ -40,6 +40,10 @@
  * times out the service is left open, the run stops ("stopped: ...") and
  * the exit status is 1: closing would wait for the firmware without limit.
  *
+ * Before every receive the buffer is filled with a poison that differs per
+ * run; a failed run whose buffer still holds it prints "receive buffer
+ * untouched".
+ *
  * -V sets the verify field of the configuration message (what the service
  * does with it is not documented; the client compares the echo anyway).
  * -v prints every message the service sends ("message N bytes: ..").

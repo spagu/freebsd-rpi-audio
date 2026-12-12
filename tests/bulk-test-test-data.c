@@ -50,13 +50,39 @@ testPattern(void)
 }
 
 void
+testPoison(void)
+{
+	uint8_t a[64], b[64];
+	uint32_t seed;
+	int overlap = 0;
+
+	bulkPoisonFill(a, sizeof(a), 5);
+	CHECK("fresh poison is untouched", bulkPoisonDiff(a, sizeof(a), 5) ==
+	    sizeof(a));
+	CHECK("poison is not the transmit pattern",
+	    bulkFirstDiff(a, sizeof(a), 5) < 4);
+	bulkPoisonFill(b, sizeof(b), 6);
+	CHECK("poison differs between runs", memcmp(a, b, sizeof(a)) != 0);
+	CHECK("another run's poison is not recognised as untouched",
+	    bulkPoisonDiff(b, sizeof(b), 5) < 4);
+	a[17] ^= 1;
+	CHECK("a changed byte is found", bulkPoisonDiff(a, sizeof(a), 5) == 17);
+	for (seed = 1; seed < 100; seed++) {
+		bulkPoisonFill(a, sizeof(a), seed);
+		overlap += bulkFirstDiff(a, sizeof(a), seed) == sizeof(a);
+	}
+	CHECK("poison never equals the pattern of its seed", overlap == 0);
+	CHECK("empty buffer is untouched", bulkPoisonDiff(a, 0, 5) == 0);
+}
+
+void
 testDiffBytes(void)
 {
 	uint8_t a[16];
 	char line[128], want[128], small[8];
 	int n;
 
-	memset(a, BULK_POISON, sizeof(a));
+	memset(a, 0x5a, sizeof(a));
 	n = bulkDiffBytes(line, sizeof(line), a, sizeof(a), 0, 5);
 	snprintf(want, sizeof(want),
 	    "got 5a 5a 5a 5a 5a 5a 5a 5a, expected"
@@ -110,7 +136,7 @@ testCanary(void)
 	CHECK("canary intact", bulkCanaryDiff(g, sizeof(g)) == sizeof(g));
 	g[40] = 0;
 	CHECK("canary damage found", bulkCanaryDiff(g, sizeof(g)) == 40);
-	g[0] = BULK_POISON;
+	g[0] = 0x5a;
 	CHECK("damage at the first byte", bulkCanaryDiff(g, sizeof(g)) == 0);
 	CHECK("empty range", bulkCanaryDiff(g, 0) == 0);
 }

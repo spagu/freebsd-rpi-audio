@@ -19,7 +19,7 @@
 #define BULK_TIMEOUT_DEFAULT	10	/* seconds per transfer */
 #define BULK_ABORT_ROUNDS	5
 #define BULK_CANARY		0xc3
-#define BULK_POISON		0x5a
+#define BULK_POISON_SALT	0xa5a5a5a5u
 
 enum BulkMode { BULK_MODE_RUN, BULK_MODE_ABORT, BULK_MODE_PROBE };
 enum BulkProfile { BULK_PROFILE_QUICK, BULK_PROFILE_FULL };
@@ -99,6 +99,14 @@ int bulkMessageLine(char *out, size_t n, const uint8_t *data, size_t size);
  * shifted or truncated copy differs. */
 uint8_t bulkPatternByte(uint32_t seed, size_t i);
 void bulkFill(uint8_t *buf, size_t len, uint32_t seed);
+
+/* Fills a receive buffer with the poison of one run: a stream of its own
+ * (never the transmit pattern of that seed, and different for every seed), so
+ * what a scan of RAM finds in a receive buffer is not an echo left by an
+ * earlier run.  bulkPoisonDiff gives the first byte that is not poison, or
+ * len when the buffer is untouched. */
+void bulkPoisonFill(uint8_t *buf, size_t len, uint32_t seed);
+size_t bulkPoisonDiff(const uint8_t *got, size_t len, uint32_t seed);
 
 /* Index of the first byte where got differs from the pattern, or len. */
 size_t bulkFirstDiff(const uint8_t *got, size_t len, uint32_t seed);

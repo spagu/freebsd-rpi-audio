@@ -18,6 +18,7 @@ main(void)
 	testCases();
 	testConfig();
 	testPattern();
+	testPoison();
 	testDiffBytes();
 	testMessageLine();
 	testCanary();

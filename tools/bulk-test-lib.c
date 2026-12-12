@@ -89,6 +89,18 @@ bulkFill(uint8_t *buf, size_t len, uint32_t seed)
 		buf[i] = bulkPatternByte(seed, i);
 }
 
+void
+bulkPoisonFill(uint8_t *buf, size_t len, uint32_t seed)
+{
+	bulkFill(buf, len, seed ^ BULK_POISON_SALT);
+}
+
+size_t
+bulkPoisonDiff(const uint8_t *got, size_t len, uint32_t seed)
+{
+	return (bulkFirstDiff(got, len, seed ^ BULK_POISON_SALT));
+}
+
 size_t
 bulkFirstDiff(const uint8_t *got, size_t len, uint32_t seed)
 {
