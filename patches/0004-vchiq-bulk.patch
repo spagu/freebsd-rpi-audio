@@ -22,6 +22,38 @@
  #define smp_rmb	rmb
  #define smp_wmb	wmb
  
+@@ -435,6 +437,31 @@
+ #define vchiq_dsb()	dsb()
+ #endif
+ 
++/*
++ * Data cache maintenance to the point of coherency over a range that is
++ * contiguous in physical memory.  arm64 works on the virtual range alone;
++ * 32-bit arm also takes the physical address, for an outer cache.
++ */
++#if defined(__aarch64__)
++#define vchiq_dcache_inv(va, pa, size)	cpu_dcache_inv_range((va), (size))
++#define vchiq_dcache_wbinv(va, pa, size) cpu_dcache_wbinv_range((va), (size))
++#else
++#define vchiq_dcache_inv(va, pa, size)					\
++	dcache_inv_poc((vm_offset_t)(va), (pa), (size))
++#define vchiq_dcache_wbinv(va, pa, size)				\
++	dcache_wbinv_poc((vm_offset_t)(va), (pa), (size))
++#endif
++
++/*
++ * Whether physical memory can be read through the direct map.  32-bit arm
++ * has no direct map (PHYS_TO_DMAP panics there), so nothing is mapped.
++ */
++#if defined(__aarch64__)
++#define vchiq_phys_mapped(pa)	PHYS_IN_DMAP(pa)
++#else
++#define vchiq_phys_mapped(pa)	((void)(pa), false)
++#endif
++
+ #define device_print_prettyname(dev)	device_printf((dev), "")
+ 
+ #endif /* __VCHI_BSD_H__ */
 --- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_2835_arm.c
 +++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_2835_arm.c
 @@ -33,8 +33,12 @@
@@ -372,7 +404,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +551,1158 @@
+@@ -285,6 +551,1173 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -425,16 +457,20 @@
 +bulk_floor_copy(vm_page_t *pages, vm_offset_t offset, char *kva,
 +    size_t count, bool touser)
 +{
++	vm_offset_t va;
 +	char *user;
 +	size_t n;
 +
 +	for (; count > 0; pages++, kva += n, count -= n, offset = 0) {
 +		n = MIN(count, PAGE_SIZE - offset);
-+		user = (char *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(*pages)) + offset;
++		/* The direct map on arm64, a per-CPU window on 32-bit arm. */
++		va = pmap_quick_enter_page(*pages);
++		user = (char *)va + offset;
 +		if (touser)
 +			memcpy(user, kva, n);
 +		else
 +			memcpy(kva, user, n);
++		pmap_quick_remove_page(va);
 +	}
 +}
 +
@@ -613,7 +649,9 @@
 +bulk_floor_done(BULKINFO_T *bi, PAGELIST_T *pagelist, vm_page_t *pages)
 +{
 +	if (pagelist->type != PAGELIST_WRITE) {
-+		cpu_dcache_inv_range(bi->floor_data, bi->floor_data_size);
++		vchiq_dcache_inv(bi->floor_data,
++		    pmap_kextract((vm_offset_t)bi->floor_data),
++		    bi->floor_data_size);
 +		bulk_floor_copy(pages, pagelist->offset,
 +		    bi->floor_data + pagelist->offset, pagelist->length, true);
 +	}
@@ -912,7 +950,7 @@
 +	bulk_probe_fill(bulk_probe.kva, (uint32_t)bulk_probe.pa,
 +	    size / sizeof(uint32_t));
 +	/* Uncached already; no line of the block may stay in a cache. */
-+	cpu_dcache_wbinv_range(bulk_probe.kva, size);
++	vchiq_dcache_wbinv(bulk_probe.kva, bulk_probe.pa, size);
 +	wmb();
 +	printf("vchiq bulk: probe block phys %#jx..%#jx (%ju pages), every "
 +	    "word holds its own physical address\n", (uintmax_t)bulk_probe.pa,
@@ -1048,7 +1086,7 @@
 +			for (pa = round_page(dump_avail[i]);
 +			    pa + PAGE_SIZE <= dump_avail[i + 1];
 +			    pa += PAGE_SIZE) {
-+				if (!PHYS_IN_DMAP(pa)) {
++				if (!vchiq_phys_mapped(pa)) {
 +					unmapped++;
 +					continue;
 +				}
@@ -1371,8 +1409,12 @@
 +	bulk_debug_tx_user = VM_PAGE_TO_PHYS(PAGELIST_PAGES(bi->pagelist,
 +	    (bi->pagelist->length + bi->pagelist->offset + PAGE_SIZE - 1) /
 +	    PAGE_SIZE)[0]);
-+	memcpy(bulk_debug_tx_head, (void *)PHYS_TO_DMAP(pa),
-+	    bulk_debug_tx_len);
++	/* Without a direct map (32-bit arm) the rx scan is skipped. */
++	if (vchiq_phys_mapped(pa))
++		memcpy(bulk_debug_tx_head, (void *)PHYS_TO_DMAP(pa),
++		    bulk_debug_tx_len);
++	else
++		bulk_debug_tx_len = 0;
 +	/* A transmit through busdma leaves no floor block to compare. */
 +	if (bi->floor_data == NULL)
 +		bulk_debug_floor_len = 0;
@@ -1393,10 +1435,15 @@
 +	vm_offset_t va, line;
 +	unsigned int i;
 +
++	if (!vchiq_phys_mapped(pa)) {
++		printf("vchiq bulk: rx %s phys %#jx not in the direct map\n",
++		    when, (uintmax_t)pa);
++		return;
++	}
 +	va = PHYS_TO_DMAP(pa);
 +	if (bounced) {
 +		line = rounddown2(va, g_cache_line_size);
-+		cpu_dcache_inv_range((void *)line,
++		vchiq_dcache_inv((void *)line, pa - (va - line),
 +		    roundup2(va + n, g_cache_line_size) - line);
 +	}
 +	printf("vchiq bulk: rx %s phys %#jx (%s):", when, (uintmax_t)pa,
@@ -1531,7 +1578,7 @@
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1719,17 @@
+@@ -301,11 +1734,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -1551,7 +1598,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +1741,17 @@
+@@ -317,8 +1756,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -1570,7 +1617,7 @@
  }
  
  void
-@@ -388,57 +1821,135 @@
+@@ -388,57 +1836,135 @@
   * Local functions
   */
  
@@ -1736,7 +1783,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +1960,100 @@
+@@ -449,72 +1975,100 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -1840,10 +1887,8 @@
 +			goto failed_map;
  		}
 +		goto have_data;
- 	}
- 
--	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
--	addridx++;
++	}
++
 +	err = bus_dmamap_create(g_data_dma_tag, 0, &bi->data_dma_map);
 +	if (err != 0) {
 +		vchiq_log_error(vchiq_core_log_level,
@@ -1868,8 +1913,10 @@
 +		    "cannot load DMA map for bulk data (%d)", err);
 +		err = -ENOMEM;
 +		goto failed_data_load;
-+	}
-+
+ 	}
+ 
+-	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
+-	addridx++;
 +have_data:
 +	pagelist->length = count;
 +	pagelist->type = type;
@@ -1877,7 +1924,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +2063,8 @@
+@@ -524,8 +2078,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -1888,7 +1935,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +2075,65 @@
+@@ -536,25 +2090,67 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -1925,7 +1972,9 @@
 +	 * block is uncached and was filled when it was taken.
 +	 */
 +	if (bi->floor_data != NULL)
-+		cpu_dcache_wbinv_range(bi->floor_data, bi->floor_data_size);
++		vchiq_dcache_wbinv(bi->floor_data,
++		    pmap_kextract((vm_offset_t)bi->floor_data),
++		    bi->floor_data_size);
 +	else if (!bi->probe)
 +		bus_dmamap_sync(g_data_dma_tag, bi->data_dma_map,
 +		    type == PAGELIST_READ ?
@@ -1964,7 +2013,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +2158,34 @@
+@@ -579,6 +2175,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -1999,7 +2048,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +2209,12 @@
+@@ -602,7 +2226,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -2013,7 +2062,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +2227,24 @@
+@@ -615,16 +2244,24 @@
  		up(&g_free_fragments_sema);
  	}
  
