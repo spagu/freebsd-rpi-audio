@@ -5,7 +5,8 @@
 .include "../common.mk"
 
 KMOD=	bcm2835_pwmaudio
-SRCS=	bcm2835_pwmaudio.c pwmaudio_play.c pwmaudio_calc.c
+SRCS=	bcm2835_pwmaudio.c pwmaudio_play.c pwmaudio_calc.c \
+	bcm_dmaring.c bcm_dmaring_ch.c
 SRCS+=	bus_if.h device_if.h ofw_bus_if.h channel_if.h
 
 .include <bsd.kmod.mk>

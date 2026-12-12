@@ -33,17 +33,6 @@
 #define	PWM_FIF1		0x18
 #define	PWM_RNG2		0x20
 
-/* Registers of one DMA channel (4.2.1.2). */
-#define	DMA_CS			0x00
-#define	 DMA_CS_ACTIVE		(1u << 0)
-#define	 DMA_CS_PAUSED		(1u << 4)
-#define	 DMA_CS_ERROR		(1u << 8)
-#define	 DMA_CS_ABORT		(1u << 30)
-#define	 DMA_CS_RESET		(1u << 31)
-#define	DMA_CONBLK_AD		0x04
-#define	DMA_DEBUG		0x20
-#define	DMA_CH_SIZE		0x100
-
 /* Clock asked of bcm2835_clkman: 500 MHz / 5 there. */
 #define	PWMAUDIO_CLOCK_HZ	100000000
 #define	PWMAUDIO_RATE_MIN	8000
@@ -58,7 +47,7 @@
 #define	PWMAUDIO_BUFSZ		(8 * PWMAUDIO_BLKSZ)
 #define	PWMAUDIO_PERIOD_WORDS	(PWMAUDIO_PERIOD_FRAMES * 2)
 #define	PWMAUDIO_PERIOD_BYTES	(PWMAUDIO_PERIOD_WORDS * 4)
-#define	PWMAUDIO_CB_BYTES	(PWMAUDIO_PERIODS * 32)
+#define	PWMAUDIO_CB_BYTES	(PWMAUDIO_PERIODS * DMARING_CB_SIZE)
 #define	PWMAUDIO_RING_BYTES	(PWMAUDIO_CB_BYTES + \
 				 PWMAUDIO_PERIODS * PWMAUDIO_PERIOD_BYTES)
 
@@ -69,10 +58,7 @@ struct pwmaudio_softc {
 	device_t		clkman;
 	uint32_t		clock_hz;	/* what bcm2835_clkman set */
 
-	int			dma_ch;		/* from bcm_dma_allocate() */
-	bus_space_tag_t		dma_bst;
-	bus_space_handle_t	dma_bsh;	/* that channel's registers */
-	int			dma_mapped;
+	struct dmaring_ch	dma;		/* channel, registers mapped */
 
 	bus_dma_tag_t		ring_tag;
 	bus_dmamap_t		ring_map;
@@ -107,10 +93,7 @@ struct pwmaudio_softc {
 
 #define	PWM_READ(sc, r)		bus_read_4((sc)->mem, (r))
 #define	PWM_WRITE(sc, r, v)	bus_write_4((sc)->mem, (r), (v))
-#define	DMA_READ(sc, r)		\
-	bus_space_read_4((sc)->dma_bst, (sc)->dma_bsh, (r))
-#define	DMA_WRITE(sc, r, v)	\
-	bus_space_write_4((sc)->dma_bst, (sc)->dma_bsh, (r), (v))
+#define	DMA_READ(sc, r)		DMARING_READ(&(sc)->dma, (r))
 
 /* The pcm channel class, defined in pwmaudio_play.c. */
 extern struct kobj_class pwmaudio_chan_class;

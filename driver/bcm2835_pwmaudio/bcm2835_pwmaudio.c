@@ -44,6 +44,7 @@
 #include <arm/broadcom/bcm2835/bcm2835_dma.h>
 #include <arm/broadcom/bcm2835/bcm2835_vcbus.h>
 
+#include "bcm_dmaring.h"
 #include "pwmaudio_calc.h"
 #include "pwmaudio_var.h"
 
@@ -123,43 +124,11 @@ pwmaudio_ring_alloc(struct pwmaudio_softc *sc)
 	sc->ring_loaded = 1;
 	sc->cb_bus = (uint32_t)ARMC_TO_VCBUS(pa);
 	sc->data_bus = (uint32_t)ARMC_TO_VCBUS(pa + PWMAUDIO_CB_BYTES);
-	pwmaudio_chain(sc->ring, PWMAUDIO_PERIODS, sc->cb_bus, sc->data_bus,
-	    PWMAUDIO_PERIOD_BYTES, sc->fifo_bus);
+	dmaring_chain(sc->ring, PWMAUDIO_PERIODS, sc->cb_bus, sc->data_bus,
+	    PWMAUDIO_PERIOD_BYTES, sc->fifo_bus, PWMAUDIO_DREQ_PWM);
 	pwmaudio_silence((uint32_t *)((char *)sc->ring + PWMAUDIO_CB_BYTES),
 	    PWMAUDIO_PERIODS * PWMAUDIO_PERIOD_WORDS, sc->range);
 	bus_dmamap_sync(sc->ring_tag, sc->ring_map, BUS_DMASYNC_PREWRITE);
-	return (0);
-}
-
-/*
- * A DMA channel from bcm_dma, its register window mapped here.  The
- * resource list of bcm_dma0 holds the address of its node's reg, a
- * VideoCore bus address (0x7e007000); simplebus translates it only when
- * the resource is allocated, so it is turned into the ARM address here.
- */
-static int
-pwmaudio_dma_alloc(struct pwmaudio_softc *sc)
-{
-	device_t dmadev;
-	rman_res_t start;
-
-	dmadev = devclass_get_device(devclass_find("bcm_dma"), 0);
-	if (dmadev == NULL)
-		return (ENXIO);
-	start = bus_get_resource_start(dmadev, SYS_RES_MEMORY, 0);
-	if (start == 0)
-		return (ENXIO);
-	start = VCBUS_TO_ARMC(start);
-	sc->dma_ch = bcm_dma_allocate(BCM_DMA_CH_ANY);
-	if (sc->dma_ch == BCM_DMA_CH_INVALID)
-		return (EBUSY);
-	sc->dma_bst = rman_get_bustag(sc->mem);
-	if (bus_space_map(sc->dma_bst, start + sc->dma_ch * DMA_CH_SIZE,
-	    DMA_CH_SIZE, 0, &sc->dma_bsh) != 0)
-		return (ENXIO);
-	sc->dma_mapped = 1;
-	device_printf(sc->dev, "DMA channel %d registers at 0x%jx\n",
-	    sc->dma_ch, (uintmax_t)(start + sc->dma_ch * DMA_CH_SIZE));
 	return (0);
 }
 
@@ -168,12 +137,9 @@ static void
 pwmaudio_release(struct pwmaudio_softc *sc)
 {
 
-	if (sc->dma_mapped) {
+	if (sc->dma.mapped)
 		pwmaudio_hw_stop(sc);
-		bus_space_unmap(sc->dma_bst, sc->dma_bsh, DMA_CH_SIZE);
-	}
-	if (sc->dma_ch != BCM_DMA_CH_INVALID)
-		bcm_dma_free(sc->dma_ch);
+	dmaring_ch_free(&sc->dma);
 	if (sc->clock_hz != 0)
 		(void)bcm2835_clkman_set_frequency(sc->clkman,
 		    BCM_PWM_CLKSRC, 0);
@@ -221,7 +187,7 @@ pwmaudio_sysctl_init(struct pwmaudio_softc *sc)
 	SYSCTL_ADD_U32(ctx, t, OID_AUTO, "rate", CTLFLAG_RD, &sc->rate, 0,
 	    "Sample rate clock / range (Hz)");
 	SYSCTL_ADD_INT(ctx, t, OID_AUTO, "dma_channel", CTLFLAG_RD,
-	    &sc->dma_ch, 0, "DMA channel from bcm_dma");
+	    &sc->dma.ch, 0, "DMA channel from bcm_dma");
 	SYSCTL_ADD_U64(ctx, t, OID_AUTO, "callbacks", CTLFLAG_RD,
 	    &sc->callbacks, 0, "Pump passes that refilled periods");
 	SYSCTL_ADD_U64(ctx, t, OID_AUTO, "submitted", CTLFLAG_RD,
@@ -266,7 +232,7 @@ pwmaudio_attach(device_t dev)
 
 	sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
 	sc->dev = dev;
-	sc->dma_ch = BCM_DMA_CH_INVALID;
+	sc->dma.ch = BCM_DMA_CH_INVALID;
 	mtx_init(&sc->lock, device_get_nameunit(dev), "bcm2835_pwmaudio",
 	    MTX_DEF);
 	callout_init(&sc->pump, 1);
@@ -308,7 +274,8 @@ pwmaudio_attach(device_t dev)
 	}
 	sc->rate = pwmaudio_rate(sc->clock_hz, sc->range);
 
-	if ((error = pwmaudio_dma_alloc(sc)) != 0) {
+	error = dmaring_ch_alloc(&sc->dma, rman_get_bustag(sc->mem), dev);
+	if (error != 0) {
 		device_printf(dev, "no DMA channel (%d)\n", error);
 		goto fail;
 	}
@@ -320,14 +287,14 @@ pwmaudio_attach(device_t dev)
 	pcm_init(dev, sc);
 	pcm_addchan(dev, PCMDIR_PLAY, &pwmaudio_chan_class, sc);
 	snprintf(status, sizeof(status), "at mem 0x%jx dma %d",
-	    (uintmax_t)rman_get_start(sc->mem), sc->dma_ch);
+	    (uintmax_t)rman_get_start(sc->mem), sc->dma.ch);
 	if ((error = pcm_register(dev, status)) != 0) {
 		device_printf(dev, "pcm_register failed (%d)\n", error);
 		goto fail;
 	}
 	pwmaudio_sysctl_init(sc);
 	device_printf(dev, "PWM clock %u Hz, range %u, %u Hz, DMA channel "
-	    "%d\n", sc->clock_hz, sc->range, sc->rate, sc->dma_ch);
+	    "%d\n", sc->clock_hz, sc->range, sc->rate, sc->dma.ch);
 	return (0);
 
 fail:

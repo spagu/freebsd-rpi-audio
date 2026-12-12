@@ -103,6 +103,9 @@ expect "an RX FIFO error fails" 1 "1 of 2 runs passed" -n 1 selftest
 setup "$ok1" "$(echo "$ok3" | sed 's/tx errors 0/tx errors 2/')"
 expect "DMA TX errors fail" 1 "1 of 2 runs passed" -n 1 selftest
 
+setup "$ok1" "$(echo "$ok3" | sed 's/tx errors 0/tx errors 1 (first after block 7)/')"
+expect "a DMA TX error with its block fails" 1 "1 of 2 runs passed" -n 1 selftest
+
 setup "$ok1" "$(echo "$ok3" | sed 's/48469 frames/60000 frames/')"
 expect "DMA rate 25 % off fails" 1 "1 of 2 runs passed" -n 1 selftest
 

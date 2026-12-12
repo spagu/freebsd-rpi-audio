@@ -6,3 +6,8 @@
 
 SYSDIR?=	/usr/src/sys
 KMODDIR?=	/boot/modules
+
+# driver/common: code shared by modules (the DMA ring of bcm2835_pwmaudio
+# and bcm2835_i2s); a module lists the files it needs in SRCS.
+.PATH:		${.CURDIR}/../common
+CFLAGS+=	-I${.CURDIR}/../common

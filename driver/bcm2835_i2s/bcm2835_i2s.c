@@ -12,6 +12,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
+#include <sys/callout.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -38,6 +39,7 @@
 #include <arm/broadcom/bcm2835/bcm2835_vcbus.h>
 
 #include "gpio_if.h"
+#include "bcm_dmaring.h"
 #include "bcm2835_i2s_calc.h"
 #include "bcm2835_i2s_var.h"
 
@@ -131,6 +133,10 @@ i2s_dma_cb(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 		*(bus_addr_t *)arg = segs[0].ds_addr;
 }
 
+/*
+ * The playback ring in one buffer below the DMA limit: I2S_NBLK control
+ * blocks chained in a circle, then the data blocks; and a DMA channel.
+ */
 static int
 i2s_dma_alloc(struct bcm2835_i2s_softc *sc)
 {
@@ -138,17 +144,24 @@ i2s_dma_alloc(struct bcm2835_i2s_softc *sc)
 
 	error = bus_dma_tag_create(bus_get_dma_tag(sc->dev), 32, 0,
 	    bcm283x_dmabus_peripheral_lowaddr(), BUS_SPACE_MAXADDR, NULL, NULL,
-	    I2S_NBLK * I2S_BLKSZ, 1, I2S_NBLK * I2S_BLKSZ, 0, NULL, NULL,
-	    &sc->dma_tag);
+	    I2S_RING_BYTES, 1, I2S_RING_BYTES, 0, NULL, NULL, &sc->dma_tag);
 	if (error == 0)
-		error = bus_dmamem_alloc(sc->dma_tag, (void **)&sc->dma_buf,
+		error = bus_dmamem_alloc(sc->dma_tag, &sc->ring,
 		    BUS_DMA_WAITOK | BUS_DMA_COHERENT | BUS_DMA_ZERO,
 		    &sc->dma_map);
 	if (error == 0)
-		error = bus_dmamap_load(sc->dma_tag, sc->dma_map, sc->dma_buf,
-		    I2S_NBLK * I2S_BLKSZ, i2s_dma_cb, &sc->dma_pa,
-		    BUS_DMA_NOWAIT);
-	return (error);
+		error = bus_dmamap_load(sc->dma_tag, sc->dma_map, sc->ring,
+		    I2S_RING_BYTES, i2s_dma_cb, &sc->dma_pa, BUS_DMA_NOWAIT);
+	if (error == 0 && sc->dma_pa == 0)
+		error = ENOMEM;
+	if (error != 0)
+		return (error);
+	sc->dma_buf = (uint8_t *)sc->ring + I2S_CB_BYTES;
+	sc->cb_bus = (uint32_t)ARMC_TO_VCBUS(sc->dma_pa);
+	dmaring_chain(sc->ring, I2S_NBLK, sc->cb_bus, sc->cb_bus + I2S_CB_BYTES,
+	    I2S_BLKSZ, (uint32_t)ARMC_TO_VCBUS(sc->fifo_pa), I2S_DREQ_TX);
+	bus_dmamap_sync(sc->dma_tag, sc->dma_map, BUS_DMASYNC_PREWRITE);
+	return (dmaring_ch_alloc(&sc->dma, rman_get_bustag(sc->mem), sc->dev));
 }
 
 static void
@@ -191,8 +204,17 @@ i2s_tunables(struct bcm2835_i2s_softc *sc)
 	    &sc->blocks, "DMA blocks played");
 	SYSCTL_ADD_ULONG(ctx, tree, OID_AUTO, "tx_errors", CTLFLAG_RD,
 	    &sc->tx_errors, "TX FIFO errors seen");
+	SYSCTL_ADD_LONG(ctx, tree, OID_AUTO, "tx_error_block", CTLFLAG_RD,
+	    &sc->tx_err_block, "blocks played in the last run before its "
+	    "first TX error (-1: none)");
 	SYSCTL_ADD_ULONG(ctx, tree, OID_AUTO, "underruns", CTLFLAG_RD,
 	    &sc->underruns, "blocks the pcm buffer did not fill");
+	SYSCTL_ADD_ULONG(ctx, tree, OID_AUTO, "bad_cb", CTLFLAG_RD,
+	    &sc->bad_cb, "pump passes with the DMA outside the ring");
+	SYSCTL_ADD_ULONG(ctx, tree, OID_AUTO, "dma_errors", CTLFLAG_RD,
+	    &sc->dma_errors, "pump passes with the DMA ERROR bit set");
+	SYSCTL_ADD_INT(ctx, tree, OID_AUTO, "dma_channel", CTLFLAG_RD,
+	    &sc->dma.ch, 0, "DMA channel from bcm_dma");
 }
 
 static int bcm2835_i2s_detach(device_t dev);
@@ -205,7 +227,9 @@ bcm2835_i2s_attach(device_t dev)
 
 	sc = device_get_softc(dev);
 	sc->dev = dev;
-	sc->dma_ch = BCM_DMA_CH_INVALID;
+	sc->dma.ch = BCM_DMA_CH_INVALID;
+	callout_init(&sc->pump, 1);
+	sc->tx_err_block = -1;
 	mtx_init(&sc->mtx, device_get_nameunit(dev), NULL, MTX_DEF);
 	rid = 0;
 	sc->mem = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &rid, RF_ACTIVE);
@@ -219,7 +243,8 @@ bcm2835_i2s_attach(device_t dev)
 	if (error == 0)
 		error = i2s_dma_alloc(sc);
 	if (error != 0) {
-		device_printf(dev, "no clock manager window or DMA memory\n");
+		device_printf(dev,
+		    "no clock manager window, DMA memory or DMA channel\n");
 		bcm2835_i2s_detach(dev);
 		return (error);
 	}
@@ -257,13 +282,15 @@ bcm2835_i2s_detach(device_t dev)
 	if (sc->mem != NULL)
 		i2s_pcm_off(sc);
 	I2S_UNLOCK(sc);
+	callout_drain(&sc->pump);
+	dmaring_ch_free(&sc->dma);
 	OF_device_unregister_xref(OF_xref_from_node(ofw_bus_get_node(dev)),
 	    dev);
 	i2s_pins_release(sc);
 	if (sc->dma_pa != 0)
 		bus_dmamap_unload(sc->dma_tag, sc->dma_map);
-	if (sc->dma_buf != NULL)
-		bus_dmamem_free(sc->dma_tag, sc->dma_buf, sc->dma_map);
+	if (sc->ring != NULL)
+		bus_dmamem_free(sc->dma_tag, sc->ring, sc->dma_map);
 	if (sc->dma_tag != NULL)
 		bus_dma_tag_destroy(sc->dma_tag);
 	if (sc->cm_va != NULL)

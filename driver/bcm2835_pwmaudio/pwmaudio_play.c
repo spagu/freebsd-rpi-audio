@@ -33,6 +33,7 @@
 
 #include <dev/sound/pcm/sound.h>
 
+#include "bcm_dmaring.h"
 #include "pwmaudio_calc.h"
 #include "pwmaudio_var.h"
 
@@ -72,21 +73,6 @@ pwmaudio_fill(struct pwmaudio_softc *sc, unsigned int idx)
 	sc->submitted++;
 }
 
-/* Stops the DMA channel: pause, abort the block, reset. */
-static void
-pwmaudio_dma_stop(struct pwmaudio_softc *sc)
-{
-	int i;
-
-	DMA_WRITE(sc, DMA_CS, 0);
-	for (i = 0; i < 100 && (DMA_READ(sc, DMA_CS) & DMA_CS_ACTIVE) != 0 &&
-	    (DMA_READ(sc, DMA_CS) & DMA_CS_PAUSED) == 0; i++)
-		DELAY(10);
-	DMA_WRITE(sc, DMA_CS, DMA_CS_ABORT);
-	DELAY(10);
-	DMA_WRITE(sc, DMA_CS, DMA_CS_RESET);
-}
-
 /* Stops both PWM channels and the DMA; the PWM clock keeps running. */
 void
 pwmaudio_hw_stop(struct pwmaudio_softc *sc)
@@ -95,7 +81,7 @@ pwmaudio_hw_stop(struct pwmaudio_softc *sc)
 	PWM_WRITE(sc, PWM_CTL, 0);
 	DELAY(10);
 	PWM_WRITE(sc, PWM_DMAC, PWM_DMAC_DEFAULT);
-	pwmaudio_dma_stop(sc);
+	dmaring_ch_stop(&sc->dma);
 }
 
 /*
@@ -118,7 +104,7 @@ pwmaudio_hw_start(struct pwmaudio_softc *sc)
 	sc->next_fill = 0;
 	bus_dmamap_sync(sc->ring_tag, sc->ring_map, BUS_DMASYNC_PREWRITE);
 
-	pwmaudio_dma_stop(sc);
+	dmaring_ch_stop(&sc->dma);
 	PWM_WRITE(sc, PWM_DMAC, PWM_DMAC_DEFAULT);
 	DELAY(10);
 	PWM_WRITE(sc, PWM_STA, PWM_STA_ERRORS);
@@ -131,8 +117,7 @@ pwmaudio_hw_start(struct pwmaudio_softc *sc)
 	DELAY(10);
 	PWM_WRITE(sc, PWM_DMAC, PWM_DMAC_ENAB | PWM_DMAC_DEFAULT);
 	DELAY(10);
-	DMA_WRITE(sc, DMA_CONBLK_AD, sc->cb_bus);
-	DMA_WRITE(sc, DMA_CS, DMA_CS_ACTIVE);
+	dmaring_ch_start(&sc->dma, sc->cb_bus);
 	PWM_WRITE(sc, PWM_CTL, PWM_CTL_PWEN1 | PWM_CTL_USEF1 |
 	    PWM_CTL_PWEN2 | PWM_CTL_USEF2);
 
@@ -166,12 +151,12 @@ pwmaudio_pump(void *arg)
 		sc->gaps++;
 		PWM_WRITE(sc, PWM_STA, PWM_STA_GAPO12);
 	}
-	idx = pwmaudio_cb_index(DMA_READ(sc, DMA_CONBLK_AD), sc->cb_bus,
+	idx = dmaring_cb_index(DMA_READ(sc, DMA_CONBLK_AD), sc->cb_bus,
 	    PWMAUDIO_PERIODS);
 	if (idx < 0) {
 		sc->bad_cb++;
 	} else {
-		n = pwmaudio_to_fill(idx, sc->next_fill, PWMAUDIO_PERIODS);
+		n = dmaring_to_fill(idx, sc->next_fill, PWMAUDIO_PERIODS);
 		if (n == PWMAUDIO_PERIODS - 1)
 			sc->underruns++;
 		for (k = 0; k < n; k++) {

@@ -11,6 +11,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
+#include <sys/callout.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/rman.h>
@@ -19,6 +20,7 @@
 
 #include <dev/ofw/openfirm.h>
 
+#include "bcm_dmaring.h"
 #include "bcm2835_i2s_calc.h"
 #include "bcm2835_i2s_var.h"
 
