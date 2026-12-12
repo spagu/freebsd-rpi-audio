@@ -17,8 +17,9 @@
 #   dmesg order             vchiq0 is attached before pcm<unit> in dmesg
 #   tone (only with -p)     play-test.sh plays a tone and the counters grow
 #
-# It also prints the kld_list line to give to sysrc(8) when the modules are
-# not in kld_list yet; the owner runs it, this script does not.
+# It also reads kld_list from rc.conf (sysrc(8) is not needed, the pkgbase
+# image has none) and prints the line to add when vchiq and bcm2835_audio
+# are not both in it; the owner adds it, this script does not.
 #
 # To test a start at boot, run it right after a boot and before anything
 # is loaded by hand: the script cannot tell a module loaded at boot from
@@ -28,8 +29,9 @@
 # -p          play a tone with play-test.sh
 # -s seconds  length of the tone (default 1)
 #
-# Environment: KLDSTAT, SYSCTL, DMESG, SYSRC, PLAYTEST, SNDSTAT and
-# VCHIQDEV replace the commands and files used, e.g. by stubs in host tests.
+# Environment: KLDSTAT, SYSCTL, DMESG, PLAYTEST, SNDSTAT, VCHIQDEV and RCCONF
+# (the rc.conf files read, default "/etc/rc.conf /etc/rc.conf.local") replace
+# the commands and files used, e.g. by stubs in host tests.
 #
 # Exit status: 0 every check passed, 1 a check failed, 64 bad arguments.
 
@@ -39,7 +41,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 kldstat=${KLDSTAT:-kldstat}
 sysctl=${SYSCTL:-sysctl}
 dmesg=${DMESG:-dmesg}
-sysrc=${SYSRC:-sysrc}
+rcconf=${RCCONF:-/etc/rc.conf /etc/rc.conf.local}
 playtest=${PLAYTEST:-$here/play-test.sh}
 sndstat=${SNDSTAT:-/dev/sndstat}
 vchiqdev=${VCHIQDEV:-/dev/vchiq}
@@ -125,6 +127,24 @@ orderInDmesg() {
 	[ -n "$vchiqLine" ] && [ -n "$pcmLine" ] && [ "$vchiqLine" -lt "$pcmLine" ]
 }
 
+# readKldList: the kld_list the rc.conf files give, read in order: "kld_list="
+# sets it, "kld_list+=" appends; comments and other variables are skipped.
+readKldList() {
+	list=
+	for f in $rcconf; do
+		[ -r "$f" ] || continue
+		while IFS= read -r line; do
+			case $line in
+			kld_list=*) list=${line#kld_list=} ;;
+			kld_list+=*) list="$list ${line#kld_list+=}" ;;
+			*) continue ;;
+			esac
+			list=$(printf '%s' "$list" | tr -d "\"'")
+		done < "$f"
+	done
+	printf '%s' "$list"
+}
+
 # inKldList NAME: NAME is a word of the current kld_list.
 inKldList() {
 	case " $current " in
@@ -150,13 +170,15 @@ fi
 
 echo "boot-check: $passed of $total passed"
 
-# What the owner would run to start the modules at boot.  Read only:
-# sysrc -n prints the current kld_list.
-current=$($sysrc -n kld_list 2>/dev/null)
+# What the owner would run to start the modules at boot.  Read only.
+current=$(readKldList)
 if inKldList vchiq && inKldList bcm2835_audio; then
 	echo "kld_list already holds vchiq and bcm2835_audio: $current"
 else
-	echo "to start at boot, run as root: sysrc kld_list+=\"vchiq bcm2835_audio\""
+	missing=
+	inKldList vchiq || missing="vchiq"
+	inKldList bcm2835_audio || missing="${missing:+$missing }bcm2835_audio"
+	echo "to start at boot, add to /etc/rc.conf: kld_list+=\" $missing\""
 fi
 
 [ $passed -eq $total ]

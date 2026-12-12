@@ -14,16 +14,15 @@ case_all_pass() {
 		grep -q "^-q -n bcm2835_audio$" "$STUB_DIR/kldstat.args"
 }
 
-case_prints_sysrc_line() {
+case_prints_rcconf_line() {
 	setup
 	run
-	grep -q '^to start at boot, run as root: sysrc kld_list+="vchiq bcm2835_audio"$' "$work/out" &&
-		[ "$(cat "$STUB_DIR/sysrc.args")" = "-n kld_list" ]
+	grep -q '^to start at boot, add to /etc/rc.conf: kld_list+=" vchiq bcm2835_audio"$' "$work/out"
 }
 
 case_kld_list_already_set() {
 	setup
-	echo "cywfm vchiq bcm2835_audio" > "$STUB_DIR/kldlist"
+	echo 'kld_list="cywfm vchiq bcm2835_audio"' > "$STUB_DIR/rc.conf"
 	run
 	grep -q "^kld_list already holds vchiq and bcm2835_audio: cywfm vchiq bcm2835_audio$" "$work/out" &&
 		! grep -q "^to start at boot" "$work/out"
@@ -31,9 +30,22 @@ case_kld_list_already_set() {
 
 case_kld_list_half_set() {
 	setup
-	echo "vchiq" > "$STUB_DIR/kldlist"
+	echo 'kld_list="vchiq"' > "$STUB_DIR/rc.conf"
 	run
-	grep -q "^to start at boot" "$work/out"
+	grep -q '^to start at boot, add to /etc/rc.conf: kld_list+=" bcm2835_audio"$' "$work/out"
+}
+
+# kld_list as rc.conf writes it: single quotes, a comment and another
+# variable in between, an append, and a second file next to a missing one.
+case_kld_list_forms() {
+	setup
+	printf '%s\n' '# kld_list="vchiq bcm2835_audio"' 'sshd_enable="YES"' \
+	    "kld_list='cywfm'" 'kld_list+=" vchiq"' > "$STUB_DIR/rc.conf"
+	run
+	grep -q '^to start at boot, add to /etc/rc.conf: kld_list+=" bcm2835_audio"$' "$work/out" || return 1
+	echo 'kld_list+="bcm2835_audio"' > "$STUB_DIR/rc.local"
+	RCCONF="$STUB_DIR/rc.conf $STUB_DIR/none $STUB_DIR/rc.local" run
+	grep -q "^kld_list already holds vchiq and bcm2835_audio: cywfm vchiq bcm2835_audio$" "$work/out"
 }
 
 # fail_loaded NAME LABEL: the module is missing.
@@ -154,9 +166,8 @@ case_everything_fails() {
 case_reads_only() {
 	setup
 	run -p
-	# Only kldstat -q and sysrc -n are called; nothing is loaded or set.
-	! grep -qv "^-q -[nm] " "$STUB_DIR/kldstat.args" &&
-		[ "$(cat "$STUB_DIR/sysrc.args")" = "-n kld_list" ]
+	# Only kldstat -q is called; nothing is loaded or set.
+	! grep -qv "^-q -[nm] " "$STUB_DIR/kldstat.args"
 }
 
 case_bad_arguments() {
