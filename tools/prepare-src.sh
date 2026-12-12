@@ -8,6 +8,11 @@
 #
 # OUTDIR receives sys/contrib/vchiq and the audio driver files of
 # sys/arm/broadcom/bcm2835.
+#
+# The patches are written against FreeBSD 15.1.  PATCHDIR/compat/*.patch
+# bring a newer tree back to that form where it differs: each is applied
+# first, and only to a tree it applies to; a tree without the change is
+# left as it is.
 
 set -eu
 
@@ -35,7 +40,7 @@ done
 stamp=$( {
 	echo "$sysdir"
 	(cd "$sysdir" && find $files -type f | sort | xargs cksum)
-	cat "$0" "$patchdir"/*.patch 2>/dev/null || true
+	cat "$0" "$patchdir"/*.patch "$patchdir"/compat/*.patch 2>/dev/null || true
 } | cksum)
 if [ -f "$outdir/.stamp" ] && [ "$(cat "$outdir/.stamp")" = "$stamp" ]; then
 	exit 0
@@ -44,6 +49,14 @@ fi
 rm -rf "$outdir"
 mkdir -p "$outdir/sys"
 (cd "$sysdir" && tar -cf - $files) | (cd "$outdir/sys" && tar -xf -)
+
+for p in "$patchdir"/compat/*.patch; do
+	[ -e "$p" ] || continue
+	if patch -s -f -p1 --dry-run -d "$outdir" < "$p" > /dev/null 2>&1; then
+		patch -s -f -p1 -d "$outdir" < "$p"
+		echo "prepare-src: $(basename "$p") applied (newer tree)"
+	fi
+done
 
 for p in "$patchdir"/*.patch; do
 	[ -e "$p" ] || continue

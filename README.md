@@ -110,7 +110,7 @@ sh tools/i2s-test.sh -n 5 loopback             # jumper header pin 40 to pin 38
 - [docs/i2s.md](docs/i2s.md): the PCM/I2S block, its clock, DMA, PDM input, `audio_dai`, and the design of `bcm2835_i2s`.
 - [docs/pwm-audio.md](docs/pwm-audio.md): the Pi 3 B jack through the PWM block and DMA, without the firmware: pins, registers, design, runs.
 - [man/](man/): `vchiq(4)`, `bcm2835_audio(4)`, `bcm2835_i2s(4)` and `bcm2835_pwmaudio(4)`.
-- [patches/](patches/): the changes the FreeBSD sources need, against 15.1.
+- [patches/](patches/): the changes the FreeBSD sources need, against 15.1. [patches/compat/](patches/compat/) holds what a 15.2 tree needs first so that they apply.
 
 ## Install from the freebsd-rpi package repository
 

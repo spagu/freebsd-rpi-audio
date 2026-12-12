@@ -1,0 +1,21 @@
+Brings bcm2835_audio_release() of FreeBSD 15.2 and later back to the form of
+15.1, which patches/0003-vchiq-detach.patch is written against.  FreeBSD
+commit 95c04b25323d (releng/15.2: de60db7469f0) comments the second release
+of a closed service out; 0003 fixes the same double release by calling
+vchi_service_release() only when the close failed.  tools/prepare-src.sh
+applies this file only to a tree that has the change.
+
+--- a/sys/arm/broadcom/bcm2835/bcm2835_audio.c
++++ b/sys/arm/broadcom/bcm2835/bcm2835_audio.c
+@@ -295,10 +295,10 @@
+ 	int success;
+ 
+ 	if (sc->vchi_handle != VCHIQ_SERVICE_HANDLE_INVALID) {
+-		/* XXX vchi_service_release(sc->vchi_handle)? */
+ 		success = vchi_service_close(sc->vchi_handle);
+ 		if (success != 0)
+ 			printf("vchi_service_close failed: %d\n", success);
++		vchi_service_release(sc->vchi_handle);
+ 		sc->vchi_handle = VCHIQ_SERVICE_HANDLE_INVALID;
+ 	}
+ 

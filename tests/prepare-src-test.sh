@@ -154,11 +154,56 @@ case_sysdir_content_change_recopies() {
 	[ ! -e "$outdir/sys/marker" ] && grep -q changed "$outdir/sys/contrib/vchiq/a.c"
 }
 
+# A compat patch that turns "newer" back into line2, for a newer tree.
+write_compat() {
+	mkdir -p "$patchdir/compat"
+	cat > "$patchdir/compat/c.patch" <<PEOF
+--- a/sys/$audio
++++ b/sys/$audio
+@@ -1,3 +1,3 @@
+ line1
+-newer
++line2
+ line3
+PEOF
+}
+
+# Newer tree: the compat patch applies first, then the series does.
+case_compat_newer_tree() {
+	setup
+	write_patch one ""
+	write_compat
+	printf 'line1\nnewer\nline3\n' > "$sysdir/$audio"
+	run || return 1
+	grep -q LINE2 "$outdir/sys/$audio" && grep -q "c.patch applied" "$work/log" &&
+		grep -q newer "$sysdir/$audio"
+}
+
+# Tree the series is written against: the compat patch is skipped.
+case_compat_skipped_on_base_tree() {
+	setup
+	write_patch one ""
+	write_compat
+	run || return 1
+	grep -q LINE2 "$outdir/sys/$audio" && ! grep -q "c.patch applied" "$work/log" &&
+		[ -z "$(find "$outdir" -name '*.rej' -o -name '*.orig')" ]
+}
+
+case_compat_change_recopies() {
+	setup
+	run || return 1
+	echo keep > "$outdir/sys/marker"
+	write_compat
+	run || return 1
+	[ ! -e "$outdir/sys/marker" ]
+}
+
 for c in case_wrong_arg_count case_missing_file case_missing_vchiq_dir \
 	case_no_patches_plain_copy case_patch_applies case_patch_fails \
 	case_second_run_no_recopy case_patch_change_recopies \
 	case_patch_added_recopies case_patch_removed_recopies \
-	case_sysdir_content_change_recopies; do
+	case_sysdir_content_change_recopies case_compat_newer_tree \
+	case_compat_skipped_on_base_tree case_compat_change_recopies; do
 	run_case "$c"
 done
 

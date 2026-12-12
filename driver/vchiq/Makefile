@@ -17,7 +17,8 @@ SRCS=	vchi_bsd.c \
 	vchiq_kmod.c \
 	vchiq_shim.c \
 	vchiq_util.c
-SRCS+=	bus_if.h device_if.h mbox_if.h ofw_bus_if.h opt_platform.h
+# vnode_if.h: sys/mount.h of FreeBSD 15.2 includes sys/vnode.h (vchi_bsd.c).
+SRCS+=	bus_if.h device_if.h mbox_if.h ofw_bus_if.h opt_platform.h vnode_if.h
 
 CFLAGS+=	${VCHIQ_CFLAGS}
 
