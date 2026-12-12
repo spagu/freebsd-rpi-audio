@@ -4,10 +4,24 @@ case_success() {
 	setup
 	run
 	[ $rc -eq 0 ] &&
-		grep -q "callbacks +529, underruns +0, submitted +530, retrieved +529" "$work/out" &&
+		grep -q "callbacks +529, underruns +0, last stream: submitted 630, retrieved 629" "$work/out" &&
 		grep -q "PASS" "$work/out" &&
 		grep -q "^-d /dev/dsp tone 440 3$" "$STUB_DIR/melody.args" &&
 		[ ! -e "$STUB_DIR/sets" ]
+}
+
+# The stream counters restart at 0: what is printed is the value after the
+# tone, never a negative growth.
+case_stream_counters_restart() {
+	setup
+	echo 668000 > "$STUB_DIR/base.submitted"
+	echo 630744 > "$STUB_DIR/base.retrieved"
+	echo -667000 > "$STUB_DIR/grow.submitted"
+	echo -629800 > "$STUB_DIR/grow.retrieved"
+	run
+	[ $rc -eq 0 ] &&
+		grep -q "last stream: submitted 1000, retrieved 944" "$work/out" &&
+		! grep -q -- "+-" "$work/out"
 }
 
 case_underruns_reported_not_fatal() {
