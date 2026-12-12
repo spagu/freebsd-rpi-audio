@@ -60,9 +60,13 @@ static const char *board_compat[] = {
 	NULL
 };
 
+/* Set once the "board not in the list" line is printed; per module load. */
+static int pwmaudio_board_said;
+
 static int
-pwmaudio_board_ok(void)
+pwmaudio_board_ok(device_t dev)
 {
+	char model[64];
 	phandle_t root;
 	int i;
 
@@ -70,6 +74,17 @@ pwmaudio_board_ok(void)
 	for (i = 0; board_compat[i] != NULL; i++)
 		if (ofw_bus_node_is_compatible(root, board_compat[i]))
 			return (1);
+	/* Probe runs again whenever a driver is added; say it once. */
+	if (!pwmaudio_board_said) {
+		pwmaudio_board_said = 1;
+		if (OF_getprop(root, "compatible", model, sizeof(model)) <= 0)
+			strlcpy(model, "unknown", sizeof(model));
+		model[sizeof(model) - 1] = '\0';
+		/* Not device_printf: the unit name is "pcm" while probing. */
+		printf("bcm2835_pwmaudio: board %s is not one whose jack pins "
+		    "are known, not attaching to node %s\n", model,
+		    ofw_bus_get_name(dev));
+	}
 	return (0);
 }
 
@@ -84,7 +99,7 @@ pwmaudio_probe(device_t dev)
 
 	if (ofw_bus_search_compatible(dev, compat_data)->ocd_data == 0)
 		return (ENXIO);
-	if (!pwmaudio_board_ok())
+	if (!pwmaudio_board_ok(dev))
 		return (ENXIO);
 	device_set_desc(dev, "BCM2835 PWM audio");
 	return (BUS_PROBE_LOW_PRIORITY);
@@ -133,6 +148,50 @@ pwmaudio_ring_alloc(struct pwmaudio_softc *sc)
 	return (0);
 }
 
+/*
+ * Remembers the PWM clock and registers before attach changes them.  The
+ * firmware turns on the PWM clock and block for its own jack output and
+ * fails that output (EAGAIN in bcm2835_audio) when it later finds the
+ * clock stopped, so detach puts back what was here.
+ */
+static void
+pwmaudio_save(struct pwmaudio_softc *sc)
+{
+	struct pwmaudio_saved *s;
+
+	s = &sc->saved;
+	s->cm_ctl = bcm_cm_read(&sc->cm, CM_PWMCTL);
+	s->cm_div = bcm_cm_read(&sc->cm, CM_PWMCTL + 4);
+	s->ctl = PWM_READ(sc, PWM_CTL);
+	s->dmac = PWM_READ(sc, PWM_DMAC);
+	s->rng1 = PWM_READ(sc, PWM_RNG1);
+	s->rng2 = PWM_READ(sc, PWM_RNG2);
+	s->valid = 1;
+	device_printf(sc->dev, "at attach: CM_PWMCTL 0x%08x CM_PWMDIV 0x%08x "
+	    "CTL 0x%08x STA 0x%08x DMAC 0x%08x RNG1 %u RNG2 %u\n", s->cm_ctl,
+	    s->cm_div, s->ctl, PWM_READ(sc, PWM_STA), s->dmac, s->rng1,
+	    s->rng2);
+}
+
+/* Puts back what pwmaudio_save() found; the block is stopped. */
+static void
+pwmaudio_restore(struct pwmaudio_softc *sc)
+{
+	struct pwmaudio_saved *s;
+	int error;
+
+	s = &sc->saved;
+	PWM_WRITE(sc, PWM_RNG1, s->rng1);
+	PWM_WRITE(sc, PWM_RNG2, s->rng2);
+	PWM_WRITE(sc, PWM_DMAC, s->dmac);
+	error = bcm_cm_set(&sc->cm, CM_PWMCTL, s->cm_ctl, s->cm_div);
+	PWM_WRITE(sc, PWM_CTL, s->ctl);
+	device_printf(sc->dev, "at detach: CM_PWMCTL 0x%08x CM_PWMDIV "
+	    "0x%08x%s\n", bcm_cm_read(&sc->cm, CM_PWMCTL),
+	    bcm_cm_read(&sc->cm, CM_PWMCTL + 4),
+	    error != 0 ? ", clock did not settle" : "");
+}
+
 /* Releases whatever attach got; safe on a partly attached softc. */
 static void
 pwmaudio_release(struct pwmaudio_softc *sc)
@@ -141,9 +200,9 @@ pwmaudio_release(struct pwmaudio_softc *sc)
 	if (sc->dma.mapped)
 		pwmaudio_hw_stop(sc);
 	dmaring_ch_free(&sc->dma);
-	if (sc->clock_hz != 0)
-		(void)bcm2835_clkman_set_frequency(sc->clkman,
-		    BCM_PWM_CLKSRC, 0);
+	if (sc->saved.valid)
+		pwmaudio_restore(sc);
+	bcm_cm_unmap(&sc->cm);
 	if (sc->ring_loaded)
 		bus_dmamap_unload(sc->ring_tag, sc->ring_map);
 	if (sc->ring != NULL)
@@ -154,6 +213,18 @@ pwmaudio_release(struct pwmaudio_softc *sc)
 		bus_release_resource(sc->dev, SYS_RES_MEMORY, 0, sc->mem);
 	mtx_destroy(&sc->lock);
 	free(sc, M_DEVBUF);
+}
+
+/* Reads CM_PWMCTL (arg2 0) or CM_PWMDIV (arg2 4). */
+static int
+pwmaudio_cm_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct pwmaudio_softc *sc;
+	uint32_t v;
+
+	sc = arg1;
+	v = bcm_cm_read(&sc->cm, CM_PWMCTL + arg2);
+	return (sysctl_handle_32(oidp, &v, 0, req));
 }
 
 /* Reads a PWM (arg2 < DMA_CH_SIZE) or DMA (arg2 - DMA_CH_SIZE) register. */
@@ -207,6 +278,12 @@ pwmaudio_sysctl_init(struct pwmaudio_softc *sc)
 	    &sc->gaps_first, 0, "Of gaps, those in the first pass of a stream");
 	SYSCTL_ADD_U64(ctx, t, OID_AUTO, "gaps_stop", CTLFLAG_RD,
 	    &sc->gaps_stop, 0, "Stream stops that found a PWM FIFO gap");
+	SYSCTL_ADD_PROC(ctx, t, OID_AUTO, "cm_ctl",
+	    CTLTYPE_U32 | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 0,
+	    pwmaudio_cm_sysctl, "IU", "Clock manager CM_PWMCTL register");
+	SYSCTL_ADD_PROC(ctx, t, OID_AUTO, "cm_div",
+	    CTLTYPE_U32 | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 4,
+	    pwmaudio_cm_sysctl, "IU", "Clock manager CM_PWMDIV register");
 	SYSCTL_ADD_PROC(ctx, t, OID_AUTO, "pwm_ctl",
 	    CTLTYPE_U32 | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, PWM_CTL,
 	    pwmaudio_reg_sysctl, "IU", "PWM CTL register");
@@ -250,18 +327,22 @@ pwmaudio_attach(device_t dev)
 		error = ENXIO;
 		goto fail;
 	}
+	if (bcm_cm_map(dev, &sc->cm) != 0 || !bcm_cm_has(&sc->cm, CM_PWMCTL)) {
+		device_printf(dev, "no clock manager window\n");
+		error = ENXIO;
+		goto fail;
+	}
 	ctl = PWM_READ(sc, PWM_CTL);
-	device_printf(dev, "at attach: CTL 0x%08x STA 0x%08x DMAC 0x%08x "
-	    "RNG1 %u RNG2 %u\n", ctl, PWM_READ(sc, PWM_STA),
-	    PWM_READ(sc, PWM_DMAC), PWM_READ(sc, PWM_RNG1),
-	    PWM_READ(sc, PWM_RNG2));
 	if ((ctl & (PWM_CTL_PWEN1 | PWM_CTL_PWEN2)) != 0) {
+		device_printf(dev, "at attach: CTL 0x%08x\n", ctl);
 		device_printf(dev, "PWM block in use, not attaching\n");
 		error = EBUSY;
 		goto fail;
 	}
 	sc->fifo_bus = (uint32_t)ARMC_TO_VCBUS(rman_get_start(sc->mem) +
 	    PWM_FIF1);
+
+	pwmaudio_save(sc);
 
 	sc->clkman = devclass_get_device(devclass_find("bcm2835_clkman"), 0);
 	if (sc->clkman == NULL) {

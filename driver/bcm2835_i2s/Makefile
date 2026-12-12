@@ -5,6 +5,7 @@
 
 KMOD=	bcm2835_i2s
 SRCS=	bcm2835_i2s.c \
+	bcm_cm.c \
 	bcm_dmaring.c \
 	bcm_dmaring_ch.c \
 	bcm2835_i2s_calc.c \

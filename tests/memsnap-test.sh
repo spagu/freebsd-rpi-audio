@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host tests for tools/memsnap.sh.  vmstat is a stub that prints fixtures in
 # the formats of vmstat(8); the cases for the Memory column are in
-# memsnap-test-formats.sh.  Prints PASS/FAIL
+# memsnap-test-formats.sh, those of memWired in memsnap-test-wired.sh.  Prints PASS/FAIL
 # per case and "N of M passed"; exit status is non-zero if any case failed.
 #
 #   sh tests/memsnap-test.sh
@@ -16,8 +16,10 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 total=0
 passed=0
 
+# Every call is logged to $FIX/calls (the order of a snapshot's reads).
 cat > "$work/vmstat" <<'EOF'
 #!/bin/sh
+echo "$1" >> "$FIX/calls"
 [ -f "$FIX/fail.$1" ] && exit 1
 cat "$FIX/vmstat$1"
 EOF
@@ -166,8 +168,10 @@ case_compare_gone_and_new() {
 }
 
 . "$here/memsnap-test-formats.sh"
+. "$here/memsnap-test-wired.sh"
 
 for c in case_source_is_silent case_snapshot_content case_snapshot_pattern \
+    case_wired_count case_wired_fails case_snapshot_wired_last \
     case_snapshot_vmstat_fails case_snapshot_no_wired_line \
     case_compare_equal case_compare_growth_per_cycle case_compare_two_growing \
     case_compare_wired_threshold case_compare_shrink_is_fine \

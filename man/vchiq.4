@@ -95,8 +95,17 @@ transmit names the probe block described under
 .Va hw.vchiq.bulk_probe_floor
 in its page entries in place of its data, which are not sent.
 Setting the sysctl to 3 takes the block in the write, with up to 10
-non-sleeping tries; when none succeeds the write returns an error and says so on
-the console.
+non-sleeping tries; when none succeeds the write fails with
+.Er ENOMEM ,
+which
+.Xr sysctl 8
+reports as
+.Dq type is unknown to this program ,
+and the console says so.
+The value stays 3: each transmit then tries once to take the block and is
+refused with
+.Er EIO
+while none is free.
 The driver fills the block so
 that every 32-bit word holds its own physical address, and prints
 .Dq probe block phys A..B (N pages), every word holds its own physical address .
@@ -136,11 +145,16 @@ E is the first page entry as sent, M the physical address of the first
 byte it names, R the address the echo says the firmware read the first
 byte from: every 4 echo bytes that form a whole word of the fill give it as
 that word less their index.
-The line reads only the fragment buffer, so it needs a receive of at most
-128 bytes with partial cache lines and the length of the transmit; any other
-receive prints
+The line reads only the fragment buffer, so it needs a receive with partial
+cache lines and the length of the transmit; any other receive prints
 .Dq ... -> not decoded
 with the reason.
+A receive of more than 128 bytes first prints
+.Dq probe receive of L bytes: head H bytes at byte 0, tail T bytes at byte S, decoded apart
+and then the decode line and the search for its head line and for its tail
+line, each on its own; M of the tail is the address the entries mean for
+byte S, so the tail tells which page the firmware read for the end of a
+transfer of several pages.
 The receive itself takes the path of 2.
 The lines start with
 .Dq vchiq bulk:
@@ -229,6 +243,27 @@ The line a bulk prints for its block says
 .Dq mapped cached
 or
 .Dq mapped uncached .
+.It Va hw.vchiq.bulk_floor_watch
+Test only.
+Default 0, off.
+A number of seconds, at most 60: the block of a receive on the
+.Va hw.vchiq.bulk_floor
+path is then kept after the receive ends and read from RAM, its cache
+lines invalidated, every 100 ms for that long, to see whether the firmware
+writes it after the done message.
+One block is watched at a time; a receive that ends while a watch runs
+frees its block as usual.
+The watch prints
+.Dq floor watch phys P length L: read every 100 ms for N reads, at the done K of M bytes equal the transmit data ,
+a line
+.Dq floor watch phys P at T ms: D of L bytes differ from the done, first at byte B, K of M equal the transmit data:
+with the bytes from B whenever the number of differing bytes changes, and
+.Dq floor watch phys P ended: S of N reads equal what RAM held at the done .
+The transmit data are the first 64 bytes of the last transmit on the same
+path, kept only under
+.Va hw.vchiq.bulk_debug
+2 or 3; otherwise M is 0.
+It is read when a receive ends.
 .It Va hw.vchiq.bulk_probe_floor
 Test only.
 Default 0x4000000 (64 MiB).
@@ -270,11 +305,15 @@ A value from 0 to 4095 is written there as it is; the entry then names that
 many more pages, and the pages of the transfer it does not cover follow in
 entries of the normal form.
 It is read for every transmit.
-A transmit whose entries would name a page outside the probe block, or a
-value outside \-1 to 4095, is refused with
+A transmit whose entries would name a page outside the probe block is
+refused with
 .Er EIO
 and the line
-.Dq probe page P count C form F for N pages does not fit the B pages of the block .
+.Dq probe page P count C form F for N pages does not fit the B pages of the block ;
+a value outside \-1 to 4095 (to 255 with form 1) with
+.Er EIO
+and
+.Dq probe count C is outside -1 to R for form F, transmit refused .
 The top two bits of the entries come from
 .Va hw.vchiq.bulk_alias .
 .It Va hw.vchiq.bulk_probe_form
@@ -290,7 +329,8 @@ then goes from \-1 to 255 and one entry names at most 256 pages.
 It is read for every transmit.
 Any other value refuses the transmit with
 .Er EIO
-and the line above.
+and the line
+.Dq probe form F is neither 0 nor 1, transmit refused .
 .It Va hw.vchiq.firmware_memory
 Read-only.
 The memory split the firmware reports, asked through the mailbox property
@@ -323,6 +363,7 @@ Removing it takes a reboot.
 .Va hw.vchiq.bulk_lowaddr ,
 .Va hw.vchiq.bulk_floor ,
 .Va hw.vchiq.bulk_floor_uncached ,
+.Va hw.vchiq.bulk_floor_watch ,
 .Va hw.vchiq.bulk_probe_floor ,
 .Va hw.vchiq.bulk_probe_size ,
 .Va hw.vchiq.bulk_probe_page ,

@@ -52,8 +52,8 @@ i2s_sysctl_cm_dump(SYSCTL_HANDLER_ARGS)
 	sc = arg1;
 	sbuf_new_for_sysctl(&sb, NULL, 1024, req);
 	for (off = 0; off < CM_DUMP_END; off += 8) {
-		ctl = i2s_cm_read(sc, off);
-		div = i2s_cm_read(sc, off + 4);
+		ctl = bcm_cm_read(&sc->cm, off);
+		div = bcm_cm_read(&sc->cm, off + 4);
 		if ((ctl | div) != 0)
 			sbuf_printf(&sb, "\n0x%03x ctl %08x div %08x", off, ctl,
 			    div);
@@ -100,8 +100,8 @@ i2s_clock_probe(struct bcm2835_i2s_softc *sc, uint32_t off)
 	uint32_t ctl, div;
 	int before, busy, after;
 
-	ctl = i2s_cm_read(sc, off);
-	div = i2s_cm_read(sc, off + 4);
+	ctl = bcm_cm_read(&sc->cm, off);
+	div = bcm_cm_read(&sc->cm, off + 4);
 	if ((ctl & (CM_CTL_ENAB | CM_CTL_BUSY)) != 0) {
 		i2s_result(sc, "clock probe 0x%03x: ctl %08x div %08x in use, "
 		    "not touched", off, ctl, div);
@@ -113,9 +113,7 @@ i2s_clock_probe(struct bcm2835_i2s_softc *sc, uint32_t off)
 	before = i2s_sync_wait(sc, 1000) == 0;
 	busy = i2s_clock_start(sc, off, &d, CM_SRC_OSC) == 0;
 	after = i2s_sync_wait(sc, 1000) == 0;
-	i2s_clock_stop(sc, off);
-	i2s_cm_write(sc, off + 4, CM_PASSWD | (div & 0x00ffffff));
-	i2s_cm_write(sc, off, CM_PASSWD | (ctl & 0x00ffffff));
+	(void)bcm_cm_set(&sc->cm, off, ctl, div);
 	i2s_pcm_off(sc);
 	sc->link = saved;
 	i2s_result(sc, "clock probe 0x%03x: ctl %08x div %08x, busy %s, "
@@ -262,8 +260,8 @@ i2s_selftest(struct bcm2835_i2s_softc *sc, int mode)
 	error = i2s_clock_for_rate(sc, sc->speed, &d);
 	if (error != 0)
 		return (error);
-	want = i2s_clk_rate(sc->cm_src == CM_SRC_OSC ? sc->osc_hz : 500000000,
-	    &d, sc->cm_frac) / (2 * I2S_SLOT_BITS);
+	want = i2s_clk_rate(sc->cm_src == CM_SRC_OSC ? sc->cm.osc_hz :
+	    500000000, &d, sc->cm_frac) / (2 * I2S_SLOT_BITS);
 	saved = sc->link;
 	i2s_test_link(sc);
 	if (mode == 3) {
