@@ -45,6 +45,7 @@ Raspberry Pi 3 Model B Rev 1.2 (BCM2837), FreeBSD 15.1 GENERIC, modules built on
 - `cycle-test.sh`: `refuse` 6 of 6, `-n 20 -o jack cycles` 20 of 20, `-n 5 -o jack playing` 5 of 5 **[M]**.
 - `cycle-test.sh -n 100 leak`, run twice in a row: 100 of 100 cycles each time, malloc types `VCHI`, `busdma`, `bounce` and the zones flat, but wired pages +311 and then +155 against the limit of 64, so the verdict failed both times (108 of 109 checks) **[M]**. The board ran Wi-Fi and Bluetooth modules of other work during the runs and no idle or play-only control was taken, so whether the growth belongs to the reloads is **[U]** (check: `memsnap.sh` around the same time span idle, then around play-only runs, then a third and fourth `leak` run to see whether the delta keeps falling as it did on the cold board of the 0.1 warm-up measurement).
 - The owner heard the sound on the jack **[M]**: `melody tune` and `melody tone 440 40` with `dest=1` and the mixer at 100; over the four plays callbacks reached 6101 with 1 underrun. At the default volume of 75 the first 7-second tune was not noticed. The mixer shows a left and a right value, but `bcmmix_set` keeps the left one only and the firmware gets one volume for both channels **[R]** (`bcm2835_audio.c`). HDMI (`dest=2`) was not tried.
+- Start at boot, modules built from `e0aaa16` **[M]**: `make install` puts `vchiq.ko` and `bcm2835_audio.ko` into `/boot/modules` and both manual pages into `/usr/local/share/man/man4` (`man -w` finds them); with `kld_list="cywfm vchiq bcm2835_audio"` in `/etc/rc.conf` 3 of 3 restarts (`shutdown -r`) brought both modules up with nothing loaded by hand, `tools/boot-check.sh` 7 of 7 each time, `vchiq0` at dmesg line 256 and `pcm0` at line 260 in all three; after the third restart `boot-check.sh -p` 8 of 8 (tone: callbacks +129, underruns +0). `sound` is part of GENERIC, so `kld_list` needs no entry for it **[R]** (`boot-check.sh`, check "sound loaded"). The board was not powered off between the boots, and `loader.conf` was not tried.
 
 ## Why the code did not run on arm64
 
@@ -58,7 +59,7 @@ Raspberry Pi 3 Model B Rev 1.2 (BCM2837), FreeBSD 15.1 GENERIC, modules built on
 - HDMI output **[U]** (check: `dest=2` with a monitor that has speakers).
 - The Zero 2 W **[U]** (check: the same load; its node matches, see above).
 - 0004 on the board **[U]**: the Pi 4 runs a build with 0001–0004 and plays **[M]**, but the audio driver never takes the bulk path, so the 0004 code is loaded and not exercised.
-- Start at boot through `kld_list` and through `loader.conf` **[U]** (check: `sysrc kld_list+="vchiq bcm2835_audio"`, cold boot and restart, `tools/boot-check.sh` before any manual load).
+- Start at boot through `kld_list` works on the Pi 3 B over restarts **[M]** (section "What the modules show on the Pi 3 B"). A boot from power-off, the Pi 4 and the Zero 2 W **[U]** (check: `sysrc kld_list+="vchiq bcm2835_audio"`, power off and on, `tools/boot-check.sh` before any manual load). Start through `loader.conf` **[U]** (check: `vchiq_load="YES"` and `bcm2835_audio_load="YES"` with the serial console attached, then the same script).
 
 ## Faults fixed in 0001
 

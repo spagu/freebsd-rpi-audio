@@ -49,7 +49,7 @@ sysrc kld_list+="vchiq bcm2835_audio"
 sh tools/boot-check.sh         # after the next boot, before loading anything by hand: "7 of 7 passed"
 ```
 
-`make deinstall` removes what `install` put there; `DESTDIR` is honoured. Start at boot is not yet tried on a board.
+`make deinstall` removes what `install` put there; `DESTDIR` is honoured. Start at boot through `kld_list` is measured on the Pi 3 B: 3 of 3 restarts brought both modules up by themselves (`boot-check.sh` 7 of 7 each time, 8 of 8 with the tone). A boot from power-off, `loader.conf` and the other boards are not tried.
 
 Test playback (build the player first):
 
