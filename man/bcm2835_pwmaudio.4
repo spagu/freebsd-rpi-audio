@@ -43,7 +43,16 @@ clock divided by the rate, rounded: 2083 at 48000 Hz, about 11 bits.
 The real rate is reported in
 .Va dev.pcm.N.rate
 and is within 0.02% of the asked one.
-There is no volume control: samples play at full scale.
+The mixer has one control,
+.Dq vol ,
+for each side; the driver scales the samples by its level (linear, 0 mutes,
+100 plays them unchanged) as it fills the DMA periods, so a change is heard
+within 32 ms at 48000 Hz.
+Each load starts at the
+.Xr sound 4
+default of 75.
+The level is applied before the PWM range, so lower levels use fewer of
+its steps.
 .Pp
 The driver attaches to the device tree node of the PWM block whatever its
 status; the board's firmware leaves it
@@ -114,6 +123,11 @@ kldload ./driver/bcm2835_pwmaudio/bcm2835_pwmaudio.ko
 sh tools/play-test.sh -u 0 -d /dev/dsp0 -s 3
 sysctl dev.pcm.0.retrieved dev.pcm.0.underruns dev.pcm.0.gaps
 .Ed
+.Pp
+Set both sides to half the swing:
+.Bd -literal -offset indent
+mixer -f /dev/mixer0 vol=0.5
+.Ed
 .Sh DIAGNOSTICS
 At attach the driver prints the PWM registers it found
 .Pq Dq at attach: CTL ... ,
@@ -130,19 +144,37 @@ alone does not enable them.
 Only a restart frees the block again.
 .It "no DMA channel (%d)"
 The DMA controller driver had no free channel.
+.It "no mixer, volume stays at full scale"
+.Xr sound 4
+could not add the mixer; the device plays, with samples unscaled.
 .El
 .Sh SEE ALSO
 .Xr bcm2835_audio 4 ,
 .Xr pcm 4 ,
 .Xr sound 4 ,
 .Xr loader.conf 5 ,
-.Xr kldload 8
+.Xr kldload 8 ,
+.Xr mixer 8
 .Sh HISTORY
 The driver is written for this repository; it uses the clock manager, DMA
 controller and bus address functions of the
 .Fx
 kernel.
 .Sh BUGS
+In some boots
+.Va dev.pcm.N.gaps
+grows in every callout pass of every stream, a few hundred times a second,
+with both gap flags set; in other boots it stays at 0 or grows by a few per
+stream.
+The state holds across reloads of the module and changes only with a
+restart.
+While it holds, the rate measured over 16 s stays within 0.06% of
+.Va dev.pcm.N.rate ,
+so whole samples are not dropped; whether it can be heard is not known.
+Channel 1 alone shows no gaps; the DMA request and panic thresholds, the
+DMA priority, the wait for write responses and waiting for the FIFO to
+fill before the channels start do not change it.
+What decides the state is not known.
 Whether the start and stop ramps are silent has not been checked by
 listening.
 Which output is left is taken from the order of the FIFO words and has not

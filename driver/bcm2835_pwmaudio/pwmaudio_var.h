@@ -10,7 +10,8 @@
 
 /*
  * Shared state of bcm2835_pwmaudio: bcm2835_pwmaudio.c attaches and
- * detaches, pwmaudio_play.c is the pcm channel and the DMA pump.
+ * detaches, pwmaudio_play.c is the pcm channel and the DMA pump,
+ * pwmaudio_mixer.c the volume control.
  */
 
 #ifndef _PWMAUDIO_VAR_H_
@@ -79,6 +80,8 @@ struct pwmaudio_softc {
 	uint32_t		ptr;		/* pcm buffer offset copied up to */
 	unsigned int		next_fill;	/* first period not refilled */
 	int			running;
+	unsigned int		level_left;	/* mixer levels, 0 to 100 */
+	unsigned int		level_right;
 
 	/* Counters, read-only sysctls. */
 	uint64_t		callbacks;	/* pump passes that refilled */
@@ -105,5 +108,6 @@ struct pwmaudio_softc {
 extern struct kobj_class pwmaudio_chan_class;
 
 void	pwmaudio_hw_stop(struct pwmaudio_softc *sc);
+int	pwmaudio_mixer_attach(struct pwmaudio_softc *sc);
 
 #endif /* _PWMAUDIO_VAR_H_ */

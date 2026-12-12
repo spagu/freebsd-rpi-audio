@@ -73,7 +73,7 @@ testConvert(void)
 	int ok;
 
 	memset(dst, 0xee, sizeof(dst));
-	pwmaudio_convert(dst, src, 4, 2000);
+	pwmaudio_convert(dst, src, 4, 2000, 100, 100);
 	check("convert maps every sample",
 	    dst[0] == 0 && dst[1] == 1000 && dst[2] == 1999 && dst[3] == 1500);
 	check("convert writes no word past n", dst[4] == 0xeeeeeeeeu);
@@ -85,8 +85,37 @@ testConvert(void)
 		ok &= dst[i] == 1041;
 	check("silence is the word of sample 0", ok);
 	check("silence writes no word past n", dst[4] == 0xeeeeeeeeu);
-	pwmaudio_convert(dst, src, 0, 2000);
+	pwmaudio_convert(dst, src, 0, 2000, 100, 100);
 	check("convert of 0 samples writes nothing", dst[0] == 1041);
+}
+
+static void
+testVolume(void)
+{
+	const int16_t src[4] = { 32767, -32768, 1000, -1000 };
+	uint32_t dst[4];
+
+	check("level 100 leaves a sample unchanged",
+	    pwmaudio_scale(-32768, 100) == -32768 &&
+	    pwmaudio_scale(32767, 100) == 32767);
+	check("level above 100 counts as 100", pwmaudio_scale(1234, 150) == 1234);
+	check("level 0 mutes", pwmaudio_scale(32767, 0) == 0 &&
+	    pwmaudio_scale(-32768, 0) == 0);
+	check("level 50 halves", pwmaudio_scale(1000, 50) == 500 &&
+	    pwmaudio_scale(-32768, 50) == -16384);
+	check("level 75 of full scale", pwmaudio_scale(32767, 75) == 24575);
+
+	pwmaudio_convert(dst, src, 4, 2000, 0, 100);
+	check("left at 0 is silence, right unchanged",
+	    dst[0] == 1000 && dst[1] == 0 && dst[2] == 1000 &&
+	    dst[3] == pwmaudio_word(-1000, 2000));
+	pwmaudio_convert(dst, src, 4, 2000, 100, 0);
+	check("right at 0 is silence, left unchanged",
+	    dst[0] == 1999 && dst[1] == 1000 &&
+	    dst[2] == pwmaudio_word(1000, 2000) && dst[3] == 1000);
+	pwmaudio_convert(dst, src, 2, 2000, 50, 50);
+	check("both at 50: half the swing",
+	    dst[0] == pwmaudio_word(16383, 2000) && dst[1] == 500);
 }
 
 static void
@@ -121,6 +150,7 @@ main(void)
 	testRate();
 	testWord();
 	testConvert();
+	testVolume();
 	testRamp();
 	printf("%u of %u passed\n", passed, total);
 	return (passed == total ? 0 : 1);
