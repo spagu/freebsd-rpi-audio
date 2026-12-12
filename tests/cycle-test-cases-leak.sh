@@ -157,6 +157,17 @@ case_leak_vchiq_not_loaded() {
 		[ ! -e "$STUB_DIR/loads" ]
 }
 
+case_leak_module_without_vchiq() {
+	setup
+	rm "$STUB_DIR/loaded.vchiq" "$STUB_DIR/loaded.bcm2835_audio"
+	run -n 2 -w 1 -m bcm2835_pwmaudio leak
+	[ $rc -eq 0 ] &&
+		! grep -q "vchiq loaded" "$work/out" &&
+		grep -q "^PASS initial load$" "$work/out" &&
+		grep -q "^leak: 7 of 7 passed$" "$work/out" &&
+		[ "$(grep -c "^bcm2835_pwmaudio$" "$STUB_DIR/unloads")" = 3 ]
+}
+
 case_leak_cycle_fails() {
 	setup
 	echo 2 > "$STUB_DIR/play.rc"

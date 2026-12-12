@@ -113,11 +113,34 @@ case_playing_refused_fails() {
 	[ $rc -eq 1 ] && grep -q "^FAIL playing 1$" "$work/out"
 }
 
+case_cycles_module_option() {
+	setup
+	rm "$STUB_DIR/loaded.bcm2835_audio"
+	touch "$STUB_DIR/loaded.bcm2835_pwmaudio"
+	run -n 2 -m bcm2835_pwmaudio cycles
+	[ $rc -eq 0 ] &&
+		grep -q "^cycles: 2 of 2 passed$" "$work/out" &&
+		[ "$(grep -c "^bcm2835_pwmaudio$" "$STUB_DIR/unloads")" = 2 ] &&
+		[ "$(grep -c "^bcm2835_pwmaudio$" "$STUB_DIR/loads")" = 2 ]
+}
+
+case_playing_module_and_path() {
+	setup
+	rm "$STUB_DIR/loaded.bcm2835_audio"
+	run -n 1 -m bcm2835_pwmaudio -a /root/p/bcm2835_pwmaudio.ko playing
+	[ $rc -eq 0 ] &&
+		grep -q "^PASS initial load$" "$work/out" &&
+		grep -q "^playing: 2 of 2 passed$" "$work/out" &&
+		grep -q "^bcm2835_pwmaudio$" "$STUB_DIR/unloads" &&
+		[ "$(grep -c "^/root/p/bcm2835_pwmaudio.ko$" "$STUB_DIR/loads")" = 2 ]
+}
+
 case_bad_arguments() {
 	setup
 	for args in "" "bogus" "refuse extra" "-n 0 cycles" "-n x cycles" \
 	    "-u x cycles" "-o foo cycles" "-z cycles" "-w x leak" "-t x leak" \
-	    "-t" "-p" "-w -1 leak"; do
+	    "-t" "-p" "-w -1 leak" "-m '' cycles" "-m a/b cycles" \
+	    "-m X cycles"; do
 		# shellcheck disable=SC2086
 		run $args
 		[ $rc -eq 64 ] || return 1
