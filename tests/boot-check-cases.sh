@@ -17,7 +17,7 @@ case_all_pass() {
 case_prints_rcconf_line() {
 	setup
 	run
-	grep -q '^to start at boot, add to /etc/rc.conf: kld_list+=" vchiq bcm2835_audio"$' "$work/out"
+	grep -q '^to start at boot, add to /etc/rc.conf: kld_list="\${kld_list} vchiq bcm2835_audio"$' "$work/out"
 }
 
 case_kld_list_already_set() {
@@ -32,18 +32,20 @@ case_kld_list_half_set() {
 	setup
 	echo 'kld_list="vchiq"' > "$STUB_DIR/rc.conf"
 	run
-	grep -q '^to start at boot, add to /etc/rc.conf: kld_list+=" bcm2835_audio"$' "$work/out"
+	grep -q '^to start at boot, add to /etc/rc.conf: kld_list="\${kld_list} bcm2835_audio"$' "$work/out"
 }
 
 # kld_list as rc.conf writes it: single quotes, a comment and another
-# variable in between, an append, and a second file next to a missing one.
+# variable in between, an append through ${kld_list} and $kld_list, a "+="
+# line that sh(1) does not take, and a second file next to a missing one.
 case_kld_list_forms() {
 	setup
 	printf '%s\n' '# kld_list="vchiq bcm2835_audio"' 'sshd_enable="YES"' \
-	    "kld_list='cywfm'" 'kld_list+=" vchiq"' > "$STUB_DIR/rc.conf"
+	    "kld_list='cywfm'" 'kld_list="${kld_list} vchiq"' \
+	    'kld_list+=" bcm2835_audio"' > "$STUB_DIR/rc.conf"
 	run
-	grep -q '^to start at boot, add to /etc/rc.conf: kld_list+=" bcm2835_audio"$' "$work/out" || return 1
-	echo 'kld_list+="bcm2835_audio"' > "$STUB_DIR/rc.local"
+	grep -q '^to start at boot, add to /etc/rc.conf: kld_list="\${kld_list} bcm2835_audio"$' "$work/out" || return 1
+	echo 'kld_list="$kld_list bcm2835_audio"' > "$STUB_DIR/rc.local"
 	RCCONF="$STUB_DIR/rc.conf $STUB_DIR/none $STUB_DIR/rc.local" run
 	grep -q "^kld_list already holds vchiq and bcm2835_audio: cywfm vchiq bcm2835_audio$" "$work/out"
 }

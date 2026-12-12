@@ -49,7 +49,7 @@ Install and start at boot (as root):
 
 ```sh
 make install                   # modules to /boot/modules, their man pages to /usr/local/share/man
-echo 'kld_list+=" vchiq bcm2835_audio"' >> /etc/rc.conf
+echo 'kld_list="${kld_list} vchiq bcm2835_audio"' >> /etc/rc.conf
 sh tools/boot-check.sh         # after the next boot, before loading anything by hand; prints the rc.conf line for any module missing
 ```
 

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- The line for `/etc/rc.conf` that starts the modules at boot is now `kld_list="${kld_list} vchiq bcm2835_audio"`. The README, the manual pages and the hint of `tools/boot-check.sh` gave `kld_list+=" ..."`, which sh(1) does not take, so the modules were not loaded (issue #4). `boot-check.sh` reads the `${kld_list}` form and no longer counts a `+=` line.
+
 ## [0.3.0] - 2026-12-12
 
 Raspberry Pi 2 Model B (armv7) and Pi Zero 2 W join the Pi 4 and Pi 3 B as measured boards. `bcm2835_i2s` and `bcm2835_pwmaudio` share a DMA ring of control blocks, `bcm2835_pwmaudio` gets a volume control and runs on the Pi 2, and the cause of issue #3 (the stock armv7 kernel cutting tones short) is found. Open in this release: `bcm2835_pwmaudio` sets the gap flags of the PWM FIFO in every pump pass in some boots (the rate stays within 0.06%, no underruns, cause unknown), and after detach it leaves the PWM clock stopped, so `bcm2835_audio` to the jack returns `EAGAIN` until a restart. The final patch 0004 has not run on the Pi 4. What was run on which board: `docs/test-matrix.md`.

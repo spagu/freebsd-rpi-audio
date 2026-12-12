@@ -127,22 +127,24 @@ orderInDmesg() {
 	[ -n "$vchiqLine" ] && [ -n "$pcmLine" ] && [ "$vchiqLine" -lt "$pcmLine" ]
 }
 
-# readKldList: the kld_list the rc.conf files give, read in order: "kld_list="
-# sets it, "kld_list+=" appends; comments and other variables are skipped.
+# readKldList: the kld_list the rc.conf files give, read in order.  Each
+# "kld_list=" line sets it; a reference to ${kld_list} or $kld_list in the
+# value stands for the list so far, which is how rc.conf appends.  sh(1) has
+# no "+=" assignment, so such a line sets nothing and is skipped, like
+# comments and other variables.
 readKldList() {
 	list=
 	for f in $rcconf; do
 		[ -r "$f" ] || continue
 		while IFS= read -r line; do
 			case $line in
-			kld_list=*) list=${line#kld_list=} ;;
-			kld_list+=*) list="$list ${line#kld_list+=}" ;;
+			kld_list=*) value=$(printf '%s' "${line#kld_list=}" | tr -d "\"'") ;;
 			*) continue ;;
 			esac
-			list=$(printf '%s' "$list" | tr -d "\"'")
+			list=$(printf '%s' "$value" | sed -e "s|\${kld_list}|$list|g" -e "s|\$kld_list|$list|g")
 		done < "$f"
 	done
-	printf '%s' "$list"
+	printf '%s' "$list" | tr -s ' ' | sed -e 's/^ //' -e 's/ $//'
 }
 
 # inKldList NAME: NAME is a word of the current kld_list.
@@ -178,7 +180,7 @@ else
 	missing=
 	inKldList vchiq || missing="vchiq"
 	inKldList bcm2835_audio || missing="${missing:+$missing }bcm2835_audio"
-	echo "to start at boot, add to /etc/rc.conf: kld_list+=\" $missing\""
+	echo "to start at boot, add to /etc/rc.conf: kld_list=\"\${kld_list} $missing\""
 fi
 
 [ $passed -eq $total ]

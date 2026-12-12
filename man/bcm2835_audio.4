@@ -15,7 +15,7 @@ bcm2835_audio_load="YES"
 or load it once the local file systems are mounted, with
 .Xr rc.conf 5 :
 .Bd -literal -offset indent
-kld_list+=" bcm2835_audio"
+kld_list="${kld_list} bcm2835_audio"
 .Ed
 .Pp
 The module declares a dependency on

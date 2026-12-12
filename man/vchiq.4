@@ -15,7 +15,7 @@ vchiq_load="YES"
 or load it once the local file systems are mounted, with
 .Xr rc.conf 5 :
 .Bd -literal -offset indent
-kld_list+=" vchiq"
+kld_list="${kld_list} vchiq"
 .Ed
 .Pp
 The driver is not part of
