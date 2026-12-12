@@ -22,7 +22,7 @@ passed=0
 . "$here/play-test-stubs.sh"
 . "$here/play-test-cases.sh"
 
-for c in case_success case_underruns_reported_not_fatal case_no_callbacks_growth \
+for c in case_success case_stream_counters_restart case_underruns_reported_not_fatal case_no_callbacks_growth \
 	case_melody_fails case_melody_fails_without_growth case_output_jack \
 	case_output_hdmi_auto_unit case_options_passed_to_melody \
 	case_dest_set_fails case_counter_missing case_counter_not_numeric \

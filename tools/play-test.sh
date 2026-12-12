@@ -1,7 +1,10 @@
 #!/bin/sh
 # Plays a tone with melody on the board and checks that the sound driver
 # did work: dev.pcm.<unit> counters are read before and after, and the run
-# fails when melody fails or the callbacks counter did not grow.
+# fails when melody fails or the callbacks counter did not grow.  callbacks
+# and underruns count for the life of the driver and are printed as growth;
+# submitted and retrieved belong to the last stream (bcm2835_audio sets them
+# to 0 when a stream starts) and are printed as they are after the tone.
 #
 #   play-test.sh [-u unit] [-o jack|hdmi|auto] [-d device] [-s seconds]
 #   play-test.sh [-u unit] [-o jack|hdmi|auto] [-d device] -l
@@ -107,9 +110,7 @@ readCounters after_
 
 callbacks=$((after_callbacks - before_callbacks))
 underruns=$((after_underruns - before_underruns))
-submitted=$((after_submitted - before_submitted))
-retrieved=$((after_retrieved - before_retrieved))
-echo "callbacks +$callbacks, underruns +$underruns, submitted +$submitted, retrieved +$retrieved"
+echo "callbacks +$callbacks, underruns +$underruns, last stream: submitted $after_submitted, retrieved $after_retrieved"
 
 if [ $rc -ne 0 ]; then
 	echo "play-test: FAIL melody exited with status $rc" >&2
