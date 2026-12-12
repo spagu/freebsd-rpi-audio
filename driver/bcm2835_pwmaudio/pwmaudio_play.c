@@ -58,7 +58,10 @@ pwmaudio_pump_ticks(struct pwmaudio_softc *sc)
 	return (imax(1, hz * PWMAUDIO_PERIOD_FRAMES / (int)sc->rate / 4));
 }
 
-/* Converts the pcm block at sc->ptr into period idx and moves sc->ptr on. */
+/*
+ * Converts the pcm block at sc->ptr into period idx at the mixer levels and
+ * moves sc->ptr on.
+ */
 static void
 pwmaudio_fill(struct pwmaudio_softc *sc, unsigned int idx)
 {
@@ -68,7 +71,7 @@ pwmaudio_fill(struct pwmaudio_softc *sc, unsigned int idx)
 	words = (uint32_t *)((char *)sc->ring + PWMAUDIO_CB_BYTES) +
 	    idx * PWMAUDIO_PERIOD_WORDS;
 	pwmaudio_convert(words, (const int16_t *)(sc->buffer->buf + sc->ptr),
-	    PWMAUDIO_PERIOD_WORDS, sc->range);
+	    PWMAUDIO_PERIOD_WORDS, sc->range, sc->level_left, sc->level_right);
 	sc->ptr = (sc->ptr + PWMAUDIO_BLKSZ) % sc->buffer->bufsize;
 	sc->submitted++;
 }

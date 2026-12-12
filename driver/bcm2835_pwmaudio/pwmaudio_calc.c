@@ -59,14 +59,34 @@ pwmaudio_word(int16_t sample, uint32_t range)
 	    16));
 }
 
-/* Converts n interleaved samples into n FIFO words. */
+/*
+ * A sample scaled by a mixer level from 0 (mute) to PWMAUDIO_LEVEL_MAX
+ * (unchanged), linear like the levels of mixer(8).  Levels above the
+ * maximum count as the maximum.
+ */
+int16_t
+pwmaudio_scale(int16_t sample, unsigned int level)
+{
+
+	if (level >= PWMAUDIO_LEVEL_MAX)
+		return (sample);
+	return ((int16_t)((int32_t)sample * (int32_t)level /
+	    PWMAUDIO_LEVEL_MAX));
+}
+
+/*
+ * Converts n interleaved stereo samples (left first) into n FIFO words,
+ * the left ones scaled by level left and the right ones by level right.
+ */
 void
-pwmaudio_convert(uint32_t *dst, const int16_t *src, size_t n, uint32_t range)
+pwmaudio_convert(uint32_t *dst, const int16_t *src, size_t n, uint32_t range,
+    unsigned int left, unsigned int right)
 {
 	size_t i;
 
 	for (i = 0; i < n; i++)
-		dst[i] = pwmaudio_word(src[i], range);
+		dst[i] = pwmaudio_word(pwmaudio_scale(src[i],
+		    (i & 1) == 0 ? left : right), range);
 }
 
 /* Fills n FIFO words with the word of sample 0. */

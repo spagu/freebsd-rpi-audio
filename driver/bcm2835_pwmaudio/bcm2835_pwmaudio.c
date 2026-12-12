@@ -288,7 +288,10 @@ pwmaudio_attach(device_t dev)
 		goto fail;
 	}
 
+	sc->level_left = sc->level_right = PWMAUDIO_LEVEL_MAX;
 	pcm_init(dev, sc);
+	if (pwmaudio_mixer_attach(sc) != 0)
+		device_printf(dev, "no mixer, volume stays at full scale\n");
 	pcm_addchan(dev, PCMDIR_PLAY, &pwmaudio_chan_class, sc);
 	snprintf(status, sizeof(status), "at mem 0x%jx dma %d",
 	    (uintmax_t)rman_get_start(sc->mem), sc->dma.ch);
