@@ -24,6 +24,8 @@
 #define	 PWM_CTL_PWEN2		(1u << 8)
 #define	 PWM_CTL_USEF2		(1u << 13)
 #define	PWM_STA			0x04
+#define	 PWM_STA_FULL1		(1u << 0)
+#define	 PWM_STA_EMPT1		(1u << 1)
 #define	 PWM_STA_ERRORS		0x1fc	/* WERR, RERR, GAPO1-4, BERR */
 #define	 PWM_STA_GAPO12		0x030	/* GAPO1, GAPO2 */
 #define	PWM_DMAC		0x08
@@ -47,6 +49,7 @@
 #define	PWMAUDIO_BUFSZ		(8 * PWMAUDIO_BLKSZ)
 #define	PWMAUDIO_PERIOD_WORDS	(PWMAUDIO_PERIOD_FRAMES * 2)
 #define	PWMAUDIO_PERIOD_BYTES	(PWMAUDIO_PERIOD_WORDS * 4)
+#define	PWMAUDIO_RAMP_FRAMES	256	/* 5.3 ms at 48 kHz */
 #define	PWMAUDIO_CB_BYTES	(PWMAUDIO_PERIODS * DMARING_CB_SIZE)
 #define	PWMAUDIO_RING_BYTES	(PWMAUDIO_CB_BYTES + \
 				 PWMAUDIO_PERIODS * PWMAUDIO_PERIOD_BYTES)
@@ -85,6 +88,9 @@ struct pwmaudio_softc {
 	uint64_t		bad_cb;		/* CONBLK_AD outside the ring */
 	uint64_t		dma_errors;	/* CS ERROR seen */
 	uint64_t		gaps;		/* passes with GAPO1 or GAPO2 */
+	uint64_t		gaps_first;	/* of those, first pass of a stream */
+	uint64_t		gaps_stop;	/* streams whose stop found a gap */
+	int			first_pass;	/* next pump pass is the first */
 };
 
 #define	PWMAUDIO_LOCK(sc)	mtx_lock(&(sc)->lock)

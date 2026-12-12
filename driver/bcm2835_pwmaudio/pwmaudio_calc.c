@@ -78,3 +78,23 @@ pwmaudio_silence(uint32_t *dst, size_t n, uint32_t range)
 	for (i = 0; i < n; i++)
 		dst[i] = pwmaudio_word(0, range);
 }
+
+/*
+ * A ramp between the idle output (word 0, what the pins show while the
+ * channels are off) and silence (range / 2) over frames stereo frames, two
+ * words each.  up != 0 rises to range / 2 in the last frame; up == 0
+ * starts one step below range / 2 and ends at 0.  Played before a stream
+ * starts and after it ends, it replaces the step that clicks.
+ */
+void
+pwmaudio_ramp(uint32_t *dst, size_t frames, uint32_t range, int up)
+{
+	uint64_t half;
+	size_t i, k;
+
+	half = range / 2;
+	for (i = 0; i < frames; i++) {
+		k = up ? i + 1 : frames - 1 - i;
+		dst[2 * i] = dst[2 * i + 1] = (uint32_t)(half * k / frames);
+	}
+}

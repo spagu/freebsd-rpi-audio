@@ -202,6 +202,10 @@ pwmaudio_sysctl_init(struct pwmaudio_softc *sc)
 	    &sc->dma_errors, 0, "Pump passes with the DMA ERROR bit set");
 	SYSCTL_ADD_U64(ctx, t, OID_AUTO, "gaps", CTLFLAG_RD, &sc->gaps, 0,
 	    "Pump passes that found a PWM FIFO gap (GAPO1 or GAPO2)");
+	SYSCTL_ADD_U64(ctx, t, OID_AUTO, "gaps_first", CTLFLAG_RD,
+	    &sc->gaps_first, 0, "Of gaps, those in the first pass of a stream");
+	SYSCTL_ADD_U64(ctx, t, OID_AUTO, "gaps_stop", CTLFLAG_RD,
+	    &sc->gaps_stop, 0, "Stream stops that found a PWM FIFO gap");
 	SYSCTL_ADD_PROC(ctx, t, OID_AUTO, "pwm_ctl",
 	    CTLTYPE_U32 | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, PWM_CTL,
 	    pwmaudio_reg_sysctl, "IU", "PWM CTL register");

@@ -37,5 +37,7 @@ uint32_t	pwmaudio_word(int16_t sample, uint32_t range);
 void		pwmaudio_convert(uint32_t *dst, const int16_t *src, size_t n,
 		    uint32_t range);
 void		pwmaudio_silence(uint32_t *dst, size_t n, uint32_t range);
+void		pwmaudio_ramp(uint32_t *dst, size_t frames, uint32_t range,
+		    int up);
 
 #endif /* _PWMAUDIO_CALC_H_ */

@@ -73,6 +73,38 @@ pwmaudio_fill(struct pwmaudio_softc *sc, unsigned int idx)
 	sc->submitted++;
 }
 
+/*
+ * Writes a ramp down from silence to the idle output into the FIFO by CPU
+ * (the DMA is stopped first) and waits until the FIFO has played it, so
+ * that switching the channels off does not click.  About
+ * PWMAUDIO_RAMP_FRAMES frames of busy wait, with the locks held.
+ */
+static void
+pwmaudio_ramp_down(struct pwmaudio_softc *sc)
+{
+	uint32_t *ramp;
+	unsigned int i;
+	int t;
+
+	PWMAUDIO_ASSERT(sc);
+	if ((PWM_READ(sc, PWM_STA) & PWM_STA_GAPO12) != 0)
+		sc->gaps_stop++;
+	PWM_WRITE(sc, PWM_DMAC, PWM_DMAC_DEFAULT);
+	dmaring_ch_stop(&sc->dma);
+	/* Period 0 of the ring is free once the DMA has stopped. */
+	ramp = (uint32_t *)((char *)sc->ring + PWMAUDIO_CB_BYTES);
+	pwmaudio_ramp(ramp, PWMAUDIO_RAMP_FRAMES, sc->range, 0);
+	for (i = 0; i < 2 * PWMAUDIO_RAMP_FRAMES; i++) {
+		for (t = 0; t < 100 &&
+		    (PWM_READ(sc, PWM_STA) & PWM_STA_FULL1) != 0; t++)
+			DELAY(5);
+		PWM_WRITE(sc, PWM_FIF1, ramp[i]);
+	}
+	for (t = 0; t < 100 && (PWM_READ(sc, PWM_STA) & PWM_STA_EMPT1) == 0;
+	    t++)
+		DELAY(5);
+}
+
 /* Stops both PWM channels and the DMA; the PWM clock keeps running. */
 void
 pwmaudio_hw_stop(struct pwmaudio_softc *sc)
@@ -85,21 +117,27 @@ pwmaudio_hw_stop(struct pwmaudio_softc *sc)
 }
 
 /*
- * Fills the whole ring from the pcm buffer, sets both PWM channels to the
- * range of the rate with the FIFO shared, starts the DMA on block 0, then
+ * Fills period 0 with a ramp from the idle output up to silence and the
+ * other periods from the pcm buffer, sets both PWM channels to the range
+ * of the rate with the FIFO shared, starts the DMA on block 0, then
  * enables the channels.  EBUSY when the PWM block is already running,
  * which is the case when the firmware plays through it.
  */
 static int
 pwmaudio_hw_start(struct pwmaudio_softc *sc)
 {
+	uint32_t *words;
 	unsigned int i;
 
 	PWMAUDIO_ASSERT(sc);
 	if ((PWM_READ(sc, PWM_CTL) & (PWM_CTL_PWEN1 | PWM_CTL_PWEN2)) != 0)
 		return (EBUSY);
 	sc->ptr = sndbuf_getreadyptr(sc->buffer);
-	for (i = 0; i < PWMAUDIO_PERIODS; i++)
+	words = (uint32_t *)((char *)sc->ring + PWMAUDIO_CB_BYTES);
+	pwmaudio_ramp(words, PWMAUDIO_RAMP_FRAMES, sc->range, 1);
+	pwmaudio_silence(words + 2 * PWMAUDIO_RAMP_FRAMES,
+	    PWMAUDIO_PERIOD_WORDS - 2 * PWMAUDIO_RAMP_FRAMES, sc->range);
+	for (i = 1; i < PWMAUDIO_PERIODS; i++)
 		pwmaudio_fill(sc, i);
 	sc->next_fill = 0;
 	bus_dmamap_sync(sc->ring_tag, sc->ring_map, BUS_DMASYNC_PREWRITE);
@@ -122,6 +160,7 @@ pwmaudio_hw_start(struct pwmaudio_softc *sc)
 	    PWM_CTL_PWEN2 | PWM_CTL_USEF2);
 
 	sc->running = 1;
+	sc->first_pass = 1;
 	callout_reset(&sc->pump, pwmaudio_pump_ticks(sc), pwmaudio_pump, sc);
 	return (0);
 }
@@ -149,8 +188,11 @@ pwmaudio_pump(void *arg)
 		sc->dma_errors++;
 	if ((PWM_READ(sc, PWM_STA) & PWM_STA_GAPO12) != 0) {
 		sc->gaps++;
+		if (sc->first_pass)
+			sc->gaps_first++;
 		PWM_WRITE(sc, PWM_STA, PWM_STA_GAPO12);
 	}
+	sc->first_pass = 0;
 	idx = dmaring_cb_index(DMA_READ(sc, DMA_CONBLK_AD), sc->cb_bus,
 	    PWMAUDIO_PERIODS);
 	if (idx < 0) {
@@ -269,6 +311,7 @@ pwmchan_trigger(kobj_t obj, void *data, int go)
 		if (sc->running) {
 			sc->running = 0;
 			callout_stop(&sc->pump);
+			pwmaudio_ramp_down(sc);
 			pwmaudio_hw_stop(sc);
 		}
 		break;

@@ -89,6 +89,31 @@ testConvert(void)
 	check("convert of 0 samples writes nothing", dst[0] == 1041);
 }
 
+static void
+testRamp(void)
+{
+	uint32_t dst[512];
+	unsigned int i;
+	int ok;
+
+	memset(dst, 0xee, sizeof(dst));
+	pwmaudio_ramp(dst, 4, 2000, 1);
+	check("ramp up: 250, 500, 750, 1000 on both channels",
+	    dst[0] == 250 && dst[1] == 250 && dst[2] == 500 && dst[3] == 500 &&
+	    dst[4] == 750 && dst[5] == 750 && dst[6] == 1000 &&
+	    dst[7] == 1000);
+	check("ramp writes no word past 2 * frames", dst[8] == 0xeeeeeeeeu);
+	pwmaudio_ramp(dst, 4, 2000, 0);
+	check("ramp down: 750, 500, 250, 0",
+	    dst[0] == 750 && dst[2] == 500 && dst[4] == 250 && dst[6] == 0 &&
+	    dst[7] == 0);
+	pwmaudio_ramp(dst, 256, 2083, 1);
+	ok = 1;
+	for (i = 1; i < 4; i++)
+		ok &= dst[2 * i] > dst[2 * i - 2];
+	check("ramp rises every frame at 48 kHz", ok);
+}
+
 int
 main(void)
 {
@@ -96,6 +121,7 @@ main(void)
 	testRate();
 	testWord();
 	testConvert();
+	testRamp();
 	printf("%u of %u passed\n", passed, total);
 	return (passed == total ? 0 : 1);
 }
