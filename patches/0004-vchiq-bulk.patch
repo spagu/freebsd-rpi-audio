@@ -442,7 +442,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +571,1407 @@
+@@ -285,6 +571,1408 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -1579,7 +1579,8 @@
 +	unsigned int diff, first, i;
 +
 +	now = (const uint8_t *)bulk_watch.kva + bulk_watch.offset;
-+	cpu_dcache_inv_range(bulk_watch.kva, bulk_watch.size);
++	vchiq_dcache_inv(bulk_watch.kva,
++	    pmap_kextract((vm_offset_t)bulk_watch.kva), bulk_watch.size);
 +	for (diff = 0, first = 0, i = 0; i < bulk_watch.len; i++)
 +		if (now[i] != bulk_watch.done[i] && diff++ == 0)
 +			first = i;
@@ -1850,7 +1851,7 @@
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1988,17 @@
+@@ -301,11 +1989,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -1870,7 +1871,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +2010,17 @@
+@@ -317,8 +2011,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -1889,7 +1890,7 @@
  }
  
  void
-@@ -388,57 +2090,135 @@
+@@ -388,57 +2091,135 @@
   * Local functions
   */
  
@@ -2055,7 +2056,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +2229,100 @@
+@@ -449,72 +2230,100 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -2196,7 +2197,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +2332,8 @@
+@@ -524,8 +2333,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -2207,7 +2208,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +2344,67 @@
+@@ -536,25 +2345,67 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -2285,7 +2286,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +2429,34 @@
+@@ -579,6 +2430,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -2320,7 +2321,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +2480,12 @@
+@@ -602,7 +2481,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -2334,7 +2335,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +2498,24 @@
+@@ -615,16 +2499,24 @@
  		up(&g_free_fragments_sema);
  	}
  
