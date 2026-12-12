@@ -95,8 +95,17 @@ transmit names the probe block described under
 .Va hw.vchiq.bulk_probe_floor
 in its page entries in place of its data, which are not sent.
 Setting the sysctl to 3 takes the block in the write, with up to 10
-non-sleeping tries; when none succeeds the write returns an error and says so on
-the console.
+non-sleeping tries; when none succeeds the write fails with
+.Er ENOMEM ,
+which
+.Xr sysctl 8
+reports as
+.Dq type is unknown to this program ,
+and the console says so.
+The value stays 3: each transmit then tries once to take the block and is
+refused with
+.Er EIO
+while none is free.
 The driver fills the block so
 that every 32-bit word holds its own physical address, and prints
 .Dq probe block phys A..B (N pages), every word holds its own physical address .
