@@ -17,6 +17,8 @@
 #ifndef _PWMAUDIO_VAR_H_
 #define	_PWMAUDIO_VAR_H_
 
+#include "bcm_cm.h"
+
 /* PWM registers (BCM2835 ARM Peripherals 9.6). */
 #define	PWM_CTL			0x00
 #define	 PWM_CTL_PWEN1		(1u << 0)
@@ -55,12 +57,28 @@
 #define	PWMAUDIO_RING_BYTES	(PWMAUDIO_CB_BYTES + \
 				 PWMAUDIO_PERIODS * PWMAUDIO_PERIOD_BYTES)
 
+/*
+ * The PWM clock and PWM registers as attach found them, put back at
+ * detach so the firmware's own jack output finds the block as it left it.
+ */
+struct pwmaudio_saved {
+	int			valid;
+	uint32_t		cm_ctl;		/* CM_PWMCTL */
+	uint32_t		cm_div;		/* CM_PWMDIV */
+	uint32_t		ctl;		/* PWM CTL, DMAC, RNG1, RNG2 */
+	uint32_t		dmac;
+	uint32_t		rng1;
+	uint32_t		rng2;
+};
+
 struct pwmaudio_softc {
 	device_t		dev;
 	struct mtx		lock;
 	struct resource		*mem;		/* PWM registers */
 	device_t		clkman;
 	uint32_t		clock_hz;	/* what bcm2835_clkman set */
+	struct bcm_cm		cm;		/* clock manager window */
+	struct pwmaudio_saved	saved;		/* state found at attach */
 
 	struct dmaring_ch	dma;		/* channel, registers mapped */
 

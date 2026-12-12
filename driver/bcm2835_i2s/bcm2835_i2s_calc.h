@@ -10,6 +10,8 @@
 #ifndef _BCM2835_I2S_CALC_H_
 #define	_BCM2835_I2S_CALC_H_
 
+#include "bcm_cm.h"
+
 /* PCM registers, offsets from the block base (0x7e203000). */
 #define	I2S_CS			0x00
 #define	I2S_FIFO		0x04
@@ -55,18 +57,7 @@
 	((((uint32_t)(txp) & 0x7f) << 24) | (((uint32_t)(rxp) & 0x7f) << 16) | \
 	(((uint32_t)(tx) & 0x7f) << 8) | ((uint32_t)(rx) & 0x7f))
 
-/* Clock manager CTL/DIV (chapter 6.3, same layout for every entry). */
-#define	CM_PASSWD		0x5a000000u
-#define	CM_CTL_SRC_MASK		0xfu
-#define	CM_CTL_ENAB		(1u << 4)
-#define	CM_CTL_KILL		(1u << 5)
-#define	CM_CTL_BUSY		(1u << 7)
-#define	CM_CTL_MASH(n)		(((uint32_t)(n) & 3) << 9)
-#define	CM_SRC_OSC		1
-#define	CM_SRC_PLLD		6
-#define	CM_DIVI_MAX		0xfff
-#define	CM_DIVF_MAX		0xfff
-#define	CM_MASH_MAX_HZ		25000000u
+/* Clock manager CTL/DIV bits: bcm_cm.h (driver/common). */
 
 /* Formats; the values are those of AUDIO_DAI_FORMAT_* (audio_dai.h). */
 #define	I2S_FMT_I2S		0
