@@ -20,6 +20,7 @@ State: both modules build with `-Werror` on the Pi 4 and play sound on its jack;
 | `vchiq` | `sys/contrib/vchiq/` | nothing |
 | `bcm2835_audio` | `sys/arm/broadcom/bcm2835/bcm2835_audio.c` | `vchiq`, `sound` |
 | `bcm2835_i2s` | `driver/bcm2835_i2s/` (own code, issue #1, [i2s.md](i2s.md)) | `sound` (`audio_soc`), `bcm_dma` in GENERIC |
+| `bcm2835_pwmaudio` | `driver/bcm2835_pwmaudio/` (own code, issue #2, [pwm-audio.md](pwm-audio.md)) | `sound`, `bcm_dma` in GENERIC |
 
 The module names follow the driver names in the tree, so that a later import into `sys/modules/` changes nothing for the user.
 
@@ -34,6 +35,7 @@ The module names follow the driver names in the tree, so that a later import int
 | 4. Pi 4 | the same on HDMI and on the jack, output selection |
 | 5. Start at boot | `kld_list`, order relative to `sound`, a cold boot and a restart (`make all install`, man pages and `tools/boot-check.sh` are in place; Pi 3 B: 3 of 3 restarts with `kld_list` pass `boot-check.sh`; a boot from power-off, `loader.conf`, the Pi 4 and the Zero 2 W are not done) |
 | 6. Release 0.1.0 (done) | install target, manual pages, test table ([test-matrix.md](test-matrix.md)), patches current against 15.1 and documented in [upstream.md](upstream.md) (sending them is not a release condition) |
+| 7. Release 0.2.0 (done) | `bcm2835_i2s` and `bcm2835_pwmaudio` build and install with the other two; both measured on the Pi 3 B, neither listened to ([test-matrix.md](test-matrix.md)) |
 
 The Zero 2 W goes first: it is the board the in-tree code is nearest to, and loads there need no consent.
 

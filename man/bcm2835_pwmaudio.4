@@ -115,6 +115,9 @@ the DMA channel and its register address, and the clock, range and rate.
 .Bl -diag
 .It "PWM block in use, not attaching"
 A PWM channel was enabled at load time, for example by the firmware.
+This was seen on a board started with
+.Xr bcm2835_audio 4
+loaded, also after that module was unloaded.
 .It "no DMA channel (%d)"
 The DMA controller driver had no free channel.
 .El

@@ -1,11 +1,11 @@
 <h1 align="center">freebsd-rpi-audio</h1>
 
-<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Release 0.1.0: sound on the jack of the Pi 4 and the Pi 3 B; HDMI not yet tried.</b></p>
+<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Release 0.2.0: sound on the jack of the Pi 4 and the Pi 3 B; HDMI not yet tried. New and measured on the Pi 3 B only: an I2S driver and the jack through PWM without the firmware.</b></p>
 
 <p align="center">
   <img alt="FreeBSD 15.1 arm64" src="https://img.shields.io/badge/FreeBSD-15.1%20arm64-AB2B28?style=flat-square&labelColor=1f2328&logo=freebsd&logoColor=white">
   <img alt="Raspberry Pi 4 Model B, 3 Model B and Zero 2 W" src="https://img.shields.io/badge/Raspberry%20Pi-4%20B%20%C2%B7%203%20B%20%C2%B7%20Zero%202%20W-C51A4A?style=flat-square&labelColor=1f2328&logo=raspberrypi&logoColor=white">
-  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1A7F37?style=flat-square&labelColor=1f2328">
+  <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-1A7F37?style=flat-square&labelColor=1f2328">
   <img alt="Licence BSD-2-Clause" src="https://img.shields.io/badge/licence-BSD--2--Clause-6E7781?style=flat-square&labelColor=1f2328">
 </p>
 
@@ -60,7 +60,7 @@ sh tools/play-test.sh -o jack   # tone, then compares the dev.pcm.0 counters
 sh tools/play-test.sh -l        # tone and tune, for listening
 ```
 
-Pi 3 B jack without the firmware (`bcm2835_audio` not loaded; no `config.txt` change):
+Pi 3 B jack without the firmware (no `config.txt` change). The module refuses to attach ("PWM block in use") while the firmware has a PWM channel enabled; that was the state on a board started with `bcm2835_audio` in `kld_list`, also after `kldunload bcm2835_audio` [M]. The runs that played were on a board with `bcm2835_audio` not loaded:
 
 ```sh
 kldload ./driver/bcm2835_pwmaudio/bcm2835_pwmaudio.ko
@@ -105,7 +105,7 @@ sh tools/i2s-test.sh -n 5 loopback             # jumper header pin 40 to pin 38
 
 - [docs/background.md](docs/background.md): what the boards show and what the FreeBSD sources hold.
 - [docs/upstream.md](docs/upstream.md): the history of this code in FreeBSD, why arm64 GENERIC lacks it, and how the patches relate to FreeBSD main.
-- [docs/test-matrix.md](docs/test-matrix.md): what was run on which board for 0.1.0, with counts.
+- [docs/test-matrix.md](docs/test-matrix.md): what was run on which board for 0.2.0, with counts.
 - [docs/plan.md](docs/plan.md): steps, constraints, open questions.
 - [docs/i2s.md](docs/i2s.md): the PCM/I2S block, its clock, DMA, PDM input, `audio_dai`, and the design of `bcm2835_i2s`.
 - [docs/pwm-audio.md](docs/pwm-audio.md): the Pi 3 B jack through the PWM block and DMA, without the firmware: pins, registers, design, runs.

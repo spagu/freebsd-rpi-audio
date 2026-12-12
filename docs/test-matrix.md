@@ -1,8 +1,10 @@
-# Test table for 0.1.0
+# Test table for 0.2.0
 
 What was run on which board, FreeBSD 15.1 GENERIC, modules built on the board with `patches/0001` to `0004`. Every cell is **[M]** unless it says otherwise; "not run" means no result is recorded, with the check in the last column. The runs and their output are described in [background.md](background.md).
 
-The host tests (`make test`, ten scripts) pass in full, among them `bulk-probe-test.sh` 81 of 81 and `bulk-test-test.sh` 70 of 70.
+The host tests (`make test`, thirteen scripts) pass in full, among them `bulk-probe-test.sh` 81 of 81, `bulk-test-test.sh` 70 of 70, `i2s-calc-test.sh` 32 of 32, `i2s-test-test.sh` 22 of 22 and `pwmaudio-test.sh` 38 of 38.
+
+`vchiq`, `bcm2835_audio` and the patches did not change after 0.1.0; the rows of "Sound" and "Bulk transfers" are those of 0.1.0.
 
 ## Sound
 
@@ -31,7 +33,24 @@ The Pi 4 sound rows were taken with the final patches; the Pi 3 B sound rows wit
 | `bulk-test.sh -a 5 abort` | 5 of 5 | 5 of 5 | 5 of 5 |
 | 64-byte table, repeated | 6000 of 6000 | 1200 of 1200 | not run |
 
+## New modules in 0.2.0 (Pi 3 Model B only)
+
+Neither module was built or loaded on the Pi 4 or the Zero 2 W, and nothing was listened to. "Module's own build" is the build of the module before it was joined with the rest of the tree; its sources are the released ones.
+
+| Check | `bcm2835_i2s` | `bcm2835_pwmaudio` | How to check |
+| --- | --- | --- | --- |
+| All four modules build with `-Werror`, `make install DESTDIR=...` stages them and four manual pages | yes | yes | `make all`, `make install DESTDIR=/stage` |
+| Loads and attaches | yes, with `hw.bcm2835_i2s.attach_disabled=1` (the stock device tree disables the node) | module's own build: yes, `bcm2835_audio` not loaded. Released build on a board started with `bcm2835_audio` in `kld_list`: refused, "PWM block in use", 2 of 2 | `kldload`, `dmesg` |
+| Self-test without wiring | 20 of 20 (10 polled, 10 DMA); module's own build at 48 kHz 40 of 40, 96 kHz 23 of 24, 192 kHz 13 of 14 | none | `tools/i2s-test.sh -n 10 selftest` |
+| Loop-back with a jumper | not run | none | `tools/i2s-test.sh -n 5 loopback` |
+| Tone, counters grow | not run (no codec wired) | module's own build: pass, callbacks +291, underruns 0; not repeated with the released build | `tools/play-test.sh -u 0 -d /dev/dsp0 -s 3` |
+| Load, play, unload | module's own build: reload 10 of 10 | module's own build: 5 of 5 | [i2s.md](i2s.md), [pwm-audio.md](pwm-audio.md) |
+| Heard | not run | not run | a DAC on the header; `tools/play-test.sh -u 0 -d /dev/dsp0 -l` |
+
 ## Open
+
+- `bcm2835_pwmaudio`: playback with the released build after a start without `bcm2835_audio`; which step makes the firmware enable the PWM block and whether it lets go before a restart.
+- `bcm2835_i2s`: the 96 kHz and 192 kHz self-test misses (1 of 24, 1 of 14), the loop-back run, a codec on the header.
 
 - Pi 4: a reset of the board in the full profile with the test-only `hw.vchiq.bulk_floor` set; what in the firmware returned old blocks when the window bits were in an entry.
 - Pi 3 B: the wired-page growth in `leak`; no idle control was taken.
