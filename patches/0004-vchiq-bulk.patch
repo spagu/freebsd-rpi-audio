@@ -442,7 +442,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +571,1343 @@
+@@ -285,6 +571,1407 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -921,6 +921,31 @@
 +			return (0);
 +	return (1);
 +}
++
++/*
++ * Calls take(arg) until it returns something other than NULL, at most
++ * tries times, and calls wait() before every try but the first when wait
++ * is not NULL.  Returns the last result.  An M_NOWAIT block of contiguous
++ * pages fails while the free pages are in small pieces; each try runs one
++ * reclaim pass, and the wait lets pages freed meanwhile join.
++ */
++static void *
++bulk_probe_retry(void *(*take)(void *), void *arg, unsigned int tries,
++    void (*wait)(void))
++{
++	void *p;
++	unsigned int i;
++
++	p = NULL;
++	for (i = 0; i < tries; i++) {
++		if (i > 0 && wait != NULL)
++			wait();
++		p = take(arg);
++		if (p != NULL)
++			break;
++	}
++	return (p);
++}
 +/* bulk probe helpers: end */
 +
 +/*
@@ -960,14 +985,42 @@
 +	bulk_probe.kva = NULL;
 +}
 +
++/* Tries of the sysctl handler to take the block (see bulk_probe_take()). */
++#define	BULK_PROBE_TRIES	10
++
++/* The block asked of bulk_floor_alloc() by bulk_probe_retry(). */
++struct bulk_probe_want {
++	vm_size_t	size;
++	vm_paddr_t	floor;
++};
++
++static void *
++bulk_probe_alloc(void *arg)
++{
++	const struct bulk_probe_want *want = arg;
++
++	return (bulk_floor_alloc(want->size, want->floor,
++	    VM_MEMATTR_UNCACHEABLE, false));
++}
++
++/* Between two tries of the sysctl handler, which may sleep. */
++static void
++bulk_probe_wait(void)
++{
++	pause("vqprobe", hz / 20);
++}
++
 +/*
-+ * Takes and fills the block from hw.vchiq.bulk_probe_floor and _size.
-+ * bulk_probe_lock held.  M_NOWAIT, see bulk_floor_alloc(): no block means
-+ * ENOMEM and a console line, never a wait.
++ * Takes and fills the block from hw.vchiq.bulk_probe_floor and _size,
++ * with up to tries M_NOWAIT tries (see bulk_floor_alloc()); more than one
++ * only where the caller may sleep, which the transmit path under
++ * bulk_mutex may not.  bulk_probe_lock held.  No block means ENOMEM and a
++ * console line, never an unbounded wait.
 + */
 +static int
-+bulk_probe_take(void)
++bulk_probe_take(unsigned int tries)
 +{
++	struct bulk_probe_want want;
 +	u_long floor, size;
 +
 +	sx_assert(&bulk_probe_lock, SA_XLOCKED);
@@ -982,12 +1035,14 @@
 +		    vchiq_bulk_lowaddr, BULK_PROBE_MIN, BULK_PROBE_MAX);
 +		return (EINVAL);
 +	}
-+	bulk_probe.kva = bulk_floor_alloc(size, floor, VM_MEMATTR_UNCACHEABLE,
-+	    false);
++	want.size = size;
++	want.floor = floor;
++	bulk_probe.kva = bulk_probe_retry(bulk_probe_alloc, &want, tries,
++	    tries > 1 ? bulk_probe_wait : NULL);
 +	if (bulk_probe.kva == NULL) {
 +		printf("vchiq bulk: no probe block of %#lx bytes between %#lx "
-+		    "and %#lx, transmit refused\n", size, floor,
-+		    vchiq_bulk_lowaddr);
++		    "and %#lx after %u tries\n", size, floor,
++		    vchiq_bulk_lowaddr, tries);
 +		return (ENOMEM);
 +	}
 +	bulk_probe.size = size;
@@ -1019,7 +1074,7 @@
 +	int err, form, low;
 +
 +	sx_xlock(&bulk_probe_lock);
-+	if (bulk_probe.kva == NULL && (err = bulk_probe_take()) != 0)
++	if (bulk_probe.kva == NULL && (err = bulk_probe_take(1)) != 0)
 +		goto out;
 +	page = vchiq_bulk_probe_page;
 +	low = vchiq_bulk_probe_count;
@@ -1084,9 +1139,12 @@
 +}
 +
 +/*
-+ * hw.vchiq.bulk_debug.  A value other than 3 frees the probe block.  The
-+ * loader tunable comes through here before bulk_probe_lock is set up, but
-+ * no block exists then, and a block exists only once the lock does.
++ * hw.vchiq.bulk_debug.  A value other than 3 frees the probe block; 3 takes
++ * it now, with BULK_PROBE_TRIES tries, so that the first transmit finds it
++ * (a try at the transmit is one, and its failure refuses that transmit).
++ * A refused block is returned as the error of the write; the value stays
++ * set.  The loader tunable comes through here before bulk_probe_lock is
++ * set up (cold): no block exists then, and none is taken.
 + */
 +static int
 +vchiq_bulk_debug_sysctl(SYSCTL_HANDLER_ARGS)
@@ -1100,7 +1158,13 @@
 +	vchiq_bulk_debug = val;
 +	if (val != 3 && bulk_probe.kva != NULL)
 +		bulk_probe_exit();
-+	return (0);
++	if (val != 3 || cold ||
++	    !lock_initialized(&bulk_probe_lock.lock_object))
++		return (0);
++	sx_xlock(&bulk_probe_lock);
++	err = bulk_probe.kva != NULL ? 0 : bulk_probe_take(BULK_PROBE_TRIES);
++	sx_xunlock(&bulk_probe_lock);
++	return (err);
 +}
 +
 +/* Fewer known bytes of an echo in one page are not searched for. */
@@ -1786,7 +1850,7 @@
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1924,17 @@
+@@ -301,11 +1988,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -1806,7 +1870,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +1946,17 @@
+@@ -317,8 +2010,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -1825,7 +1889,7 @@
  }
  
  void
-@@ -388,57 +2026,135 @@
+@@ -388,57 +2090,135 @@
   * Local functions
   */
  
@@ -1860,6 +1924,17 @@
 +	struct pagelist_load *pl;
 +	struct bulk_entries ent;
 +	int i;
++
++	pl = arg;
++	if (err != 0) {
++		pl->error = err;
++		return;
++	}
++	if (nseg != (int)pl->num_pages ||
++	    (segs[0].ds_addr & PAGE_MASK) != pl->offset) {
++		pl->error = EFBIG;
++		return;
++	}
  
 -/* There is a potential problem with partial cache lines (pages?)
 -** at the ends of the block when reading. If the CPU accessed anything in
@@ -1873,17 +1948,6 @@
 -** dma_map_single, but it isn't a multi-platform driver and it benefits
 -** from increased speed as a result.
 -*/
-+	pl = arg;
-+	if (err != 0) {
-+		pl->error = err;
-+		return;
-+	}
-+	if (nseg != (int)pl->num_pages ||
-+	    (segs[0].ds_addr & PAGE_MASK) != pl->offset) {
-+		pl->error = EFBIG;
-+		return;
-+	}
-+
 +	bulk_entries_init(&ent, pl->addrs, pl->form);
 +	for (i = 0; i < nseg; i++) {
 +		/*
@@ -1991,7 +2055,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +2165,100 @@
+@@ -449,72 +2229,100 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -2132,7 +2196,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +2268,8 @@
+@@ -524,8 +2332,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -2143,7 +2207,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +2280,67 @@
+@@ -536,25 +2344,67 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -2221,7 +2285,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +2365,34 @@
+@@ -579,6 +2429,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -2256,7 +2320,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +2416,12 @@
+@@ -602,7 +2480,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -2270,7 +2334,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +2434,24 @@
+@@ -615,16 +2498,24 @@
  		up(&g_free_fragments_sema);
  	}
  
