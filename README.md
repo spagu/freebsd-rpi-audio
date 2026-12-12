@@ -1,11 +1,11 @@
 <h1 align="center">freebsd-rpi-audio</h1>
 
-<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Sound on the Pi 4 jack works; not yet tested on the Zero 2 W.</b></p>
+<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Release 0.1.0: sound on the jack of the Pi 4 and the Pi 3 B; HDMI not yet tried.</b></p>
 
 <p align="center">
   <img alt="FreeBSD 15.1 arm64" src="https://img.shields.io/badge/FreeBSD-15.1%20arm64-AB2B28?style=flat-square&labelColor=1f2328&logo=freebsd&logoColor=white">
   <img alt="Raspberry Pi 4 Model B, 3 Model B and Zero 2 W" src="https://img.shields.io/badge/Raspberry%20Pi-4%20B%20%C2%B7%203%20B%20%C2%B7%20Zero%202%20W-C51A4A?style=flat-square&labelColor=1f2328&logo=raspberrypi&logoColor=white">
-  <img alt="Status: first sound on Pi 4" src="https://img.shields.io/badge/status-first%20sound%20on%20Pi%204-9A6700?style=flat-square&labelColor=1f2328">
+  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-1A7F37?style=flat-square&labelColor=1f2328">
   <img alt="Licence BSD-2-Clause" src="https://img.shields.io/badge/licence-BSD--2--Clause-6E7781?style=flat-square&labelColor=1f2328">
 </p>
 
@@ -22,13 +22,13 @@ The in-tree VCHIQ code was written for 32-bit arm and does not build on arm64. T
 - **0003**: `vchiq` refuses to unload (the firmware keeps its memory; a reboot removes it); `bcm2835_audio` unloads cleanly, also when its start failed half way or a signal interrupts the close; the shim service and the vchiq instance are freed after an interrupted close or shutdown, and the service handle is published only once the open succeeded.
 - **0004**: bulk transfers through busdma below 1 GiB; aborted bulks release their pages; `hw.vchiq.bulk_debug` (default 0) prints the pagelist of every bulk before it is queued and the firmware's count when it ends, and at 2 checks where a receive's data went and poisons its fragment buffer (test only); `hw.vchiq.bulk_alias` (test only, default -1) sets the top two bits of the bulk data entries; `hw.vchiq.bulk_lowaddr` (test-only loader tunable, default `0x3fffffff`) lowers the limit of the bulk data tag so that bounce pages stay low; `hw.vchiq.bulk_floor` (test only, default 0) puts the data and the pagelist of every bulk in pages above a given address, and `hw.vchiq.bulk_floor_uncached` (test only, default 0) maps that data block uncached; `hw.vchiq.bulk_debug` 3 (test only) sends every transmit with page entries into a probe block whose words hold their own physical address and prints which address the firmware read, from the echo and from a search of RAM for its bytes (`hw.vchiq.bulk_probe_floor`, `_size`, `_page`, `_count`, and `_form` for the form of the entries); the page entries of every bulk take the form the firmware reads, chosen by the compatible string of the device tree node (`hw.vchiq.bulk_form`, test only, default -1, replaces it); `hw.vchiq.firmware_memory` (read-only) shows the ARM and VideoCore memory ranges the firmware reports.
 
-With them both modules build with `-Werror` for arm64 and armv7 and play sound on the Pi 4. There `bcm2835_audio` passed 20 of 20 unload and load cycles and 5 of 5 unloads during playback, and `vchiq` refused all 6 unload attempts. The bulk transfers of 0004 are not used by the audio driver; `tools/bulk-test` exercises them: on the Zero 2 W the quick and full profiles pass, on the Pi 4 the build before the boundary fix hung the firmware at the first transfers, and the build with it hung at the first bulk after the probe passed. With the bounce pages kept low (`hw.vchiq.bulk_lowaddr=0x31dfffff`) transmits pass 4 of 4 there, but every receive returns wrong data: the firmware does not write the receive buffer, and the partial lines it writes into the fragment buffer are zeros, so the data it echoes were never read from the transmit page. With every page between 16 MiB and 768 MiB (`hw.vchiq.bulk_floor` with `hw.vchiq.bulk_lowaddr=0x2fffffff`) the firmware keeps running and the echo still fails, 0 of 12: what comes back is other memory contents that depend on the transmit page, never the data sent, and the same with the data block mapped uncached (0 of 8), so the data cache is not the cause; a run with the floor at 256 MiB ended in a reset of the board, and a search of RAM for the echoed bytes shows the firmware of this board reading other addresses than the page entry names (entry `0x8001000` read `0x10000`, entry `0x10000000` read `0x100000000`), (the review and the measurements are in `docs/background.md`). The cause was the form of the page entries: the Pi 4 firmware reads the page number shifted left by 8, and since the driver writes that form for `brcm,bcm2711-vchiq` the quick and full profiles pass on the Pi 4 as well. One case in about 300 still returned old data there (19 of 6000): with the `0xC0000000` window bits above the page number the firmware returns old contents of a page it has read before. Entries for that board now carry the page number and the count only, and 6000 of 6000 cases pass. The second version of the 0003 audio detach is built, not yet loaded.
+With them both modules build with `-Werror` for arm64 (and cross-build for armv7) and play sound on the Pi 4 and the Pi 3 B. On both boards `bcm2835_audio` passed 20 of 20 unload and load cycles and 5 of 5 unloads during playback, and `vchiq` refused all 6 unload attempts. The bulk transfers of 0004 are not used by the audio driver; `tools/bulk-test` exercises them, and its quick and full profiles and the abort test pass on the Pi 4, the Pi 3 B and the Zero 2 W. The Pi 4 firmware reads page entries in its own form (page number shifted left by 8, no window bits), which the driver writes for `brcm,bcm2711-vchiq`. Every run with its counts is in [docs/test-matrix.md](docs/test-matrix.md); how the Pi 4 form was found is in [docs/background.md](docs/background.md).
 
 | Board | Sound outputs | With these modules |
 | --- | --- | --- |
-| Pi 4 Model B | 3.5 mm jack, HDMI | `pcm0`, a melody heard on the jack [M]; HDMI not tried |
+| Pi 4 Model B | 3.5 mm jack, HDMI | `pcm0`, a melody heard on the jack, 20 of 20 reload cycles [M]; HDMI not tried |
 | Pi 3 Model B | 3.5 mm jack, HDMI | `pcm0`, tone and tune played to the jack and heard by the owner, 20 of 20 reload cycles [M]; HDMI not tried |
-| Pi Zero 2 W | HDMI | not tried yet; its device tree node matches the driver [M] |
+| Pi Zero 2 W | HDMI | modules load, 20 of 20 reload cycles with an earlier build [M]; nothing listened to, HDMI not tried |
 | Pi 5 Model B | HDMI | out of scope: the firmware describes no VCHIQ device there and the board has no jack |
 
 ## Build and use
@@ -86,6 +86,7 @@ tools/bulk-test -M 64 -v -V              # client alone: print the service's mes
 
 - [docs/background.md](docs/background.md): what the boards show and what the FreeBSD sources hold.
 - [docs/upstream.md](docs/upstream.md): the history of this code in FreeBSD, why arm64 GENERIC lacks it, and how the patches relate to FreeBSD main.
+- [docs/test-matrix.md](docs/test-matrix.md): what was run on which board for 0.1.0, with counts.
 - [docs/plan.md](docs/plan.md): steps, constraints, open questions.
 - [man/](man/): `vchiq(4)` and `bcm2835_audio(4)`.
 - [patches/](patches/): the changes the FreeBSD sources need, against 15.1.

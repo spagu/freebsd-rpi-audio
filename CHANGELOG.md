@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+First release: `vchiq` and `bcm2835_audio` as loadable modules for FreeBSD 15.1 GENERIC on arm64, patches 0001 to 0004, manual pages, install target and test tools. What was run on which board: `docs/test-matrix.md`.
+
 ### Changed
 - `docs/plan.md`: sending the patches to FreeBSD is not part of finishing the project or of release 0.1.0; the patches stay current against the tree and documented in `docs/upstream.md`.
 - `docs/upstream.md`: new section "Patches against main and releng/15.2": each patch applied to `releng/15.1`, `releng/15.2` and `main` of the official source (`patch --dry-run`, then in series) with a table of what main or 15.2 already has (commit hashes) and what remains **[R]**. Result: 0001 and 0002 apply to 15.2 (the 64-bit port is on main only), 0003 has one rejected hunk on 15.2 (`bcm2835_audio_release()`), 0004 applies to 15.2 after 0001 to 0003; on main most of 0001 is already there (`aa6b871ea77`), 0003 and 0004 are mostly unique, and 0004 replaces main's bulk path. Descriptions of 0001 to 0004 and of `97e24b41d2d2` corrected (0003 does more than listed, 0004 was missing, `97e24b41d2d2` also reworks the shim and `vchi_msg_queue`). Nothing built or run on main or 15.2 **[U]**; sending patches upstream is not a goal.
