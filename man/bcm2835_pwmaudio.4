@@ -4,7 +4,7 @@
 .Os
 .Sh NAME
 .Nm bcm2835_pwmaudio
-.Nd audio output on the Raspberry Pi 3 Model B jack through the PWM block
+.Nd audio output on the Raspberry Pi 2 and 3 Model B jack through the PWM block
 .Sh SYNOPSIS
 Load the module by hand:
 .Bd -literal -offset indent
@@ -19,7 +19,10 @@ bcm2835_pwmaudio_load="YES"
 .Pp
 The module depends on
 .Xr sound 4 ,
-which GENERIC contains.
+which GENERIC contains, and on the clock manager, which the arm64 GENERIC
+kernel contains and the armv7 GENERIC kernel loads as
+.Pa bcm283x_clkman.ko
+together with this module.
 .Sh DESCRIPTION
 The
 .Nm
@@ -59,15 +62,18 @@ status; the board's firmware leaves it
 .Dq disabled .
 It does not attach, and a stream does not start, while a PWM channel is
 enabled by someone else.
-It does not change pin functions: the jack is driven by GPIO 40 (PWM0,
-left) and GPIO 41 (PWM1, right) in ALT0, which is how the firmware leaves
-them at boot.
+It does not change pin functions: the jack is driven by PWM0 on GPIO 40
+(left) and PWM1 on GPIO 41 on the Pi 3 Model B or GPIO 45 on the Pi 2
+Model B (right), in ALT0, which is how the firmware leaves them at boot.
 .Sh HARDWARE
 The driver matches the compatible string
 .Li brcm,bcm2835-pwm
 on a board whose root node is compatible with
+.Li raspberrypi,2-model-b
+or
 .Li raspberrypi,3-model-b .
-It has been run on the Raspberry Pi 3 Model B Rev 1.2.
+It has been run on the Raspberry Pi 2 Model B Rev 1.1 (armv7) and the
+Raspberry Pi 3 Model B Rev 1.2 (arm64).
 Other boards are not supported.
 .Sh SYSCTL VARIABLES
 All read only; the examples use unit 0.
@@ -142,6 +148,16 @@ loading
 .Xr bcm2835_audio 4
 alone does not enable them.
 Only a restart frees the block again.
+The armv7 GENERIC kernel contains
+.Xr bcm2835_audio 4 ,
+so on the Pi 2 the block is free only after a start without it; for the
+next boot only:
+.Bd -literal -offset indent
+nextboot -e hint.pcm.0.disabled=1
+.Ed
+.Pp
+The PWM device is then
+.Li pcm1 .
 .It "no DMA channel (%d)"
 The DMA controller driver had no free channel.
 .It "no mixer, volume stays at full scale"

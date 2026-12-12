@@ -64,8 +64,14 @@ The firmware of the Raspberry Pi boards marks the node disabled unless
 .Li dtparam=i2s=on
 is in
 .Pa config.txt .
-It has been run on the Raspberry Pi 3 Model B, through its test sysctls
-only; the Raspberry Pi 4 and Zero 2 W have not been run.
+It has been run on the Raspberry Pi 3 Model B (arm64) and the Raspberry
+Pi 2 Model B (armv7), through its test sysctls only; the Raspberry Pi 4
+and Zero 2 W have not been run.
+The armv7 GENERIC kernel has no
+.Li audio_soc
+driver, so there the device attaches and its test sysctls work, but no
+.Xr pcm 4
+device is formed from a sound card node.
 .Sh LOADER TUNABLES
 .Bl -tag -width indent
 .It Va hw.bcm2835_i2s.attach_disabled

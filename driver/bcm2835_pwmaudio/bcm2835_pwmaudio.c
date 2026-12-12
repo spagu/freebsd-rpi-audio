@@ -55,6 +55,7 @@ static struct ofw_compat_data compat_data[] = {
 
 /* Boards whose jack pins are documented in docs/pwm-audio.md. */
 static const char *board_compat[] = {
+	"raspberrypi,2-model-b",
 	"raspberrypi,3-model-b",
 	NULL
 };
@@ -342,4 +343,10 @@ static driver_t pwmaudio_driver = {
 DRIVER_MODULE(bcm2835_pwmaudio, simplebus, pwmaudio_driver, 0, 0);
 MODULE_DEPEND(bcm2835_pwmaudio, sound, SOUND_MINVER, SOUND_PREFVER,
     SOUND_MAXVER);
+/*
+ * In arm64 GENERIC the clock manager is part of the kernel; armv7 GENERIC
+ * has it only as bcm283x_clkman.ko, whose symbols a module sees only
+ * through a dependency.
+ */
+MODULE_DEPEND(bcm2835_pwmaudio, bcm2835_clkman, 1, 1, 1);
 MODULE_VERSION(bcm2835_pwmaudio, 1);
