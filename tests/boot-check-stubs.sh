@@ -4,7 +4,7 @@
 # stub commands into $work.
 
 # State lives in $STUB_DIR: loaded.NAME marks a loaded module, driver holds
-# the answer of dev.vchiq.0.%driver, dmesg and kldlist are the texts the
+# the answer of dev.vchiq.0.%driver, dmesg and rc.conf are the texts the
 # stubs print, play.rc is the status of the tone.
 cat > "$work/kldstat" <<'EOF'
 #!/bin/sh
@@ -19,18 +19,12 @@ cat > "$work/dmesg" <<'EOF'
 #!/bin/sh
 cat "$STUB_DIR/dmesg"
 EOF
-cat > "$work/sysrc" <<'EOF'
-#!/bin/sh
-echo "$*" >> "$STUB_DIR/sysrc.args"
-[ -f "$STUB_DIR/kldlist" ] && cat "$STUB_DIR/kldlist"
-EOF
 cat > "$work/playtest" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$STUB_DIR/plays"
 exit "$(cat "$STUB_DIR/play.rc")"
 EOF
-chmod +x "$work/kldstat" "$work/sysctl" "$work/dmesg" "$work/sysrc" \
-    "$work/playtest"
+chmod +x "$work/kldstat" "$work/sysctl" "$work/dmesg" "$work/playtest"
 
 # Fresh state: a good boot, nothing in kld_list.
 setup() {
@@ -51,7 +45,7 @@ setup() {
 # run ARGS...: runs the script with the stubs; output in $work/out, status in $rc.
 run() {
 	KLDSTAT=$work/kldstat SYSCTL=$work/sysctl DMESG=$work/dmesg \
-	    SYSRC=$work/sysrc PLAYTEST=$work/playtest \
+	    RCCONF=${RCCONF:-$STUB_DIR/rc.conf} PLAYTEST=$work/playtest \
 	    SNDSTAT=$STUB_DIR/sndstat VCHIQDEV=$STUB_DIR/vchiq.dev \
 	    sh "$script" "$@" >"$work/out" 2>&1
 	rc=$?

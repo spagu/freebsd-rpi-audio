@@ -251,6 +251,7 @@ testDecodeEdges(void)
 
 #include "bulk-probe-test-scan.c"
 #include "bulk-probe-test-entries.c"
+#include "bulk-probe-test-retry.c"
 
 int
 main(void)
@@ -267,6 +268,7 @@ main(void)
 	testDecodeEdges();
 	testNeedle();
 	testMatch();
+	testRetry();
 	printf("%u of %u passed\n", passed, total);
 	return (passed == total ? 0 : 1);
 }
