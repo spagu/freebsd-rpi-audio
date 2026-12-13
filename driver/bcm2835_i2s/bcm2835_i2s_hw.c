@@ -23,8 +23,6 @@
 #include "bcm2835_i2s_calc.h"
 #include "bcm2835_i2s_var.h"
 
-#define	PLLD_HZ			500000000	/* bcm2835_clkman.c, source 6 */
-
 /* Clear ENAB (source and MASH kept) and wait until the generator idles. */
 void
 i2s_clock_stop(struct bcm2835_i2s_softc *sc, uint32_t off)
@@ -44,6 +42,14 @@ i2s_clock_start(struct bcm2835_i2s_softc *sc, uint32_t off,
 	    i2s_cm_div(d)));
 }
 
+/* Rate of the clock manager source in use: PLLD or the oscillator. */
+uint64_t
+i2s_source_hz(const struct bcm2835_i2s_softc *sc)
+{
+
+	return (sc->cm_src == CM_SRC_PLLD ? sc->cm.plld_hz : sc->cm.osc_hz);
+}
+
 /*
  * Divider for a frame rate: two slots of I2S_SLOT_BITS clocks.  ENXIO when
  * cm_offset does not name a CTL/DIV pair inside the window.
@@ -52,12 +58,10 @@ int
 i2s_clock_for_rate(struct bcm2835_i2s_softc *sc, uint32_t rate,
     struct i2s_clkdiv *d)
 {
-	uint64_t src_hz;
 
 	if (sc->cm_offset == 0 || !bcm_cm_has(&sc->cm, sc->cm_offset))
 		return (ENXIO);
-	src_hz = sc->cm_src == CM_SRC_PLLD ? PLLD_HZ : sc->cm.osc_hz;
-	return (i2s_clk_divider(src_hz, (uint64_t)rate * 2 * I2S_SLOT_BITS,
+	return (i2s_clk_divider(i2s_source_hz(sc), (uint64_t)rate * 2 * I2S_SLOT_BITS,
 	    sc->cm_mash, sc->cm_frac, d));
 }
 

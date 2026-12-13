@@ -43,6 +43,13 @@
 #define	CM_DIVI_MAX		0xfff
 #define	CM_DIVF_MAX		0xfff
 #define	CM_MASH_MAX_HZ		25000000u
+/*
+ * PLLD as source 6 gives it: 500 MHz on BCM2835/6/7 (bcm2835_clkman.c);
+ * the Pi 4 (BCM2711) clocked the PCM block 1.5 times faster than 500 MHz
+ * predicts at every rate, so its PLLD runs at 750 MHz.
+ */
+#define	CM_PLLD_HZ		500000000u
+#define	CM_PLLD_BCM2711_HZ	750000000u
 
 /* Entries used here (CTL offsets; DIV is CTL + 4). */
 #define	CM_PCMCTL		0x98
@@ -54,6 +61,7 @@ struct bcm_cm {
 	vm_size_t	size;
 	void		*va;		/* NULL when not mapped */
 	uint64_t	osc_hz;		/* oscillator, from the DT; 0 unknown */
+	uint64_t	plld_hz;	/* PLLD, by the controller's compatible */
 };
 
 int		bcm_cm_map(device_t dev, struct bcm_cm *cm);

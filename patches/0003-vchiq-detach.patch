@@ -1,6 +1,21 @@
 --- a/sys/arm/broadcom/bcm2835/bcm2835_audio.c
 +++ b/sys/arm/broadcom/bcm2835/bcm2835_audio.c
-@@ -141,8 +141,35 @@
+@@ -137,12 +137,50 @@
+ 	struct mtx lock;
+ 	struct cv worker_cv;
+ 
++	/*
++	 * Serialises the readers of the service's message queue: the
++	 * callback on the vchiq slot handler thread and the drain at the end
++	 * of bcm2835_audio_init().  The queue (vchiq_util.c) has one reader;
++	 * two at once can take the same message and move the read index past
++	 * the write index, and the next read then takes an empty slot.  An sx
++	 * lock, because vchi_msg_dequeue() takes one when it releases the
++	 * message.
++	 */
++	struct sx msgLock;
++
+ 	uint32_t flags_pending;
  
  	/* Worker thread state */
  	int worker_state;
@@ -36,7 +51,7 @@
  #define BCM2835_AUDIO_LOCK(sc)		mtx_lock(&(sc)->lock)
  #define BCM2835_AUDIO_LOCKED(sc)	mtx_assert(&(sc)->lock, MA_OWNED)
  #define BCM2835_AUDIO_UNLOCK(sc)	mtx_unlock(&(sc)->lock)
-@@ -198,21 +225,22 @@
+@@ -198,21 +236,26 @@
  	BCM2835_AUDIO_UNLOCK(sc);
  }
  
@@ -44,7 +59,9 @@
 -bcm2835_audio_callback(void *param, const VCHI_CALLBACK_REASON_T reason, void *msg_handle)
 +/*
 + * Takes one message from the service queue and handles it.  Returns 0 when
-+ * a message was taken, non-zero when the queue is empty.
++ * a message was taken, non-zero when the queue is empty.  The callback and
++ * the drain in bcm2835_audio_init() can call this at the same time, so the
++ * dequeue itself runs under msgLock.
 + */
 +static int
 +bcm2835_audio_dequeue(struct bcm2835_audio_info *sc,
@@ -59,15 +76,17 @@
 -		return;
 -
 -	status = vchi_msg_dequeue(sc->vchi_handle,
++	sx_xlock(&sc->msgLock);
 +	status = vchi_msg_dequeue(handle,
  	    &m, sizeof m, &msg_len, VCHI_FLAGS_NONE);
++	sx_xunlock(&sc->msgLock);
  	if (status != 0)
 -		return;
 +		return (status);
  	if (m.type == VC_AUDIO_MSG_TYPE_RESULT) {
  		if (m.u.result.success) {
  			device_printf(sc->dev,
-@@ -230,7 +258,7 @@
+@@ -230,7 +273,7 @@
  		if (m.u.complete.cookie != BCM2835_AUDIO_WRITE_COOKIE) {
  			device_printf(sc->dev, "invalid cookie in COMPLETE: %#x\n",
  			    m.u.complete.cookie);
@@ -76,7 +95,7 @@
  		}
  
  		int count = m.u.complete.count & 0xffff;
-@@ -267,20 +295,47 @@
+@@ -267,20 +310,47 @@
  		BCM2835_AUDIO_UNLOCK(sc);
  	} else
  		printf("%s: unknown m.type: %d\n", __func__, m.type);
@@ -124,7 +143,7 @@
  
  	status = vchi_connect(NULL, 0, sc->vchi_instance);
  	if (status != 0) {
-@@ -301,27 +356,82 @@
+@@ -301,27 +371,82 @@
  	    0   /* want crc check on bulk transfers */
  	};
  
@@ -219,7 +238,7 @@
  }
  
  static void
-@@ -499,18 +609,22 @@
+@@ -499,18 +624,22 @@
  	ch->playback_state = PLAYBACK_IDLE;
  
  	while (1) {
@@ -247,7 +266,7 @@
  		flags = sc->flags_pending;
  		/* Clear pending flags */
  		sc->flags_pending = 0;
-@@ -581,7 +695,15 @@
+@@ -581,7 +710,15 @@
  		BCM2835_AUDIO_UNLOCK(sc);
  	}
  
@@ -263,7 +282,7 @@
  	sc->worker_state = WORKER_STOPPED;
  	cv_signal(&sc->worker_cv);
  	BCM2835_AUDIO_UNLOCK(sc);
-@@ -598,6 +720,8 @@
+@@ -598,6 +735,8 @@
  	if (kproc_create(bcm2835_audio_worker, (void*)sc, &newp, 0, 0,
  	    "bcm2835_audio_worker") != 0) {
  		printf("failed to create bcm2835_audio_worker\n");
@@ -272,7 +291,7 @@
  	}
  }
  
-@@ -823,9 +947,13 @@
+@@ -823,9 +962,13 @@
  	struct sysctl_oid_list *tree;
  
  	/*
@@ -288,7 +307,7 @@
  	tree_node = device_get_sysctl_tree(sc->dev);
  	tree = SYSCTL_CHILDREN(tree_node);
  	SYSCTL_ADD_PROC(ctx, tree, OID_AUTO, "dest",
-@@ -845,8 +973,8 @@
+@@ -845,8 +988,8 @@
  			CTLFLAG_RD, &sc->pch.underruns,
  			"callback underruns");
  	SYSCTL_ADD_INT(ctx, tree, OID_AUTO, "freebuffer",
@@ -299,7 +318,7 @@
  	SYSCTL_ADD_INT(ctx, tree, OID_AUTO, "starved",
  			CTLFLAG_RD, &sc->pch.starved,
  			sc->pch.starved, "number of starved conditions");
-@@ -856,6 +984,13 @@
+@@ -856,6 +999,13 @@
  bcm2835_audio_identify(driver_t *driver, device_t parent)
  {
  
@@ -313,7 +332,7 @@
  	BUS_ADD_CHILD(parent, 0, "pcm", 0);
  }
  
-@@ -895,6 +1030,7 @@
+@@ -895,6 +1045,7 @@
  		device_printf(sc->dev, "pcm_register failed\n");
  		goto no;
  	}
@@ -321,7 +340,7 @@
  
  	bcm2835_audio_reset_channel(&sc->pch);
  	bcm2835_audio_create_worker(sc);
-@@ -902,7 +1038,11 @@
+@@ -902,7 +1053,11 @@
  	vchi_audio_sysctl_init(sc);
  
  no:
@@ -334,9 +353,11 @@
  }
  
  static int
-@@ -919,6 +1059,9 @@
+@@ -918,7 +1073,11 @@
+ 	mtx_init(&sc->lock, device_get_nameunit(dev),
  	    "bcm_audio_lock", MTX_DEF);
  	cv_init(&sc->worker_cv, "worker_cv");
++	sx_init(&sc->msgLock, "bcm_audio_msg");
  	sc->vchi_handle = VCHIQ_SERVICE_HANDLE_INVALID;
 +	/* WORKER_RUNNING is 0; there is no worker until delayed_init. */
 +	sc->worker_state = WORKER_STOPPED;
@@ -344,12 +365,13 @@
  
  	/*
  	 * We need interrupts enabled for VCHI to work properly,
-@@ -933,34 +1076,101 @@
+@@ -933,33 +1092,102 @@
      	return 0;
  
  no:
 +	/* A failed attach is not followed by detach: free here. */
 +	bcm2835_audio_sc = NULL;
++	sx_destroy(&sc->msgLock);
 +	cv_destroy(&sc->worker_cv);
 +	mtx_destroy(&sc->lock);
 +	free(sc, M_DEVBUF);
@@ -451,12 +473,12 @@
 +	bcm2835_audio_sc = NULL;
  	mtx_destroy(&sc->lock);
  	cv_destroy(&sc->worker_cv);
- 
--	bcm2835_audio_release(sc);
 -
+-	bcm2835_audio_release(sc);
++	sx_destroy(&sc->msgLock);
+ 
      	free(sc, M_DEVBUF);
  
- 	return 0;
 --- a/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
 +++ b/sys/contrib/vchiq/interface/vchiq_arm/vchiq_kern_lib.c
 @@ -130,8 +130,16 @@
