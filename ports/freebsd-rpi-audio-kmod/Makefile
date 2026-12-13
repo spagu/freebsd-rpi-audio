@@ -31,5 +31,10 @@ do-install:
 		${WRKSRC}/driver/bcm2835_i2s/bcm2835_i2s.ko \
 		${WRKSRC}/driver/bcm2835_pwmaudio/bcm2835_pwmaudio.ko \
 		${STAGEDIR}${KMODDIR}/
+	${INSTALL_MAN} ${WRKSRC}/man/vchiq.4 \
+		${WRKSRC}/man/bcm2835_audio.4 \
+		${WRKSRC}/man/bcm2835_i2s.4 \
+		${WRKSRC}/man/bcm2835_pwmaudio.4 \
+		${STAGEDIR}${PREFIX}/share/man/man4/
 
 .include <bsd.port.mk>
