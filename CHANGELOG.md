@@ -5,15 +5,16 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- Patch 0004, test instruments (test only): `hw.vchiq.bulk_debug=3` decodes a probe receive longer than 128 bytes by its head and tail line, and refuses a wrong probe form or probe count with a line that names it. A refused probe block fails the sysctl write with `ENOMEM` and `bulk_debug` stays 3; transmits get `EIO` until a block is there. New `hw.vchiq.bulk_floor_watch` (seconds, at most 60) keeps the floor block of a receive after the bulk ends, reads it from RAM every 100 ms and prints each change and a summary. Described in `vchiq(4)`.
+- Patch 0004, test instruments (test only): `hw.vchiq.bulk_debug=3` decodes a probe receive longer than 128 bytes by its head and tail line, and refuses a wrong probe form or probe count with a line that names it. A refused probe block fails the sysctl write with `ENOMEM` and leaves `bulk_debug` at the value it had. New `hw.vchiq.bulk_floor_watch` (seconds, at most 60) keeps the floor block of a receive after the bulk ends, reads it from RAM every 100 ms and prints each change and a summary. Described in `vchiq(4)`.
 - `bcm2835_pwmaudio` prints one line at load when the PWM node matches on a board that is not in its list (Zero 2 W) and does not attach. Sysctls `cm_ctl` and `cm_div` show the clock manager registers.
 
 ### Changed
 - `driver/common/bcm_cm.[ch]`: one clock manager window shared by `bcm2835_i2s` and `bcm2835_pwmaudio`.
-- `bcm2835_pwmaudio` remembers `CM_PWMCTL`, `CM_PWMDIV` and the PWM registers at attach and puts them back at detach. Measured on the Pi 2 B, where the clock was stopped before attach: 5 of 5 cycles. Whether `bcm2835_audio` plays to the jack again afterwards on the Pi 3 B is not measured.
+- `bcm2835_pwmaudio` remembers `CM_PWMCTL`, `CM_PWMDIV` and the PWM registers at attach and puts them back at detach. Measured on the Pi 2 B, where the clock was stopped before attach: 5 of 5 cycles. On the Pi 3 B `bcm2835_audio` plays to the jack after the module is unloaded (24 of 24 tones over 3 restarts), which closes the open point of 0.3.0; `bcm2835_pwmaudio(4)` says so and documents the "at detach" line.
 - `tools/memsnap.sh` reads the wired count after `vmstat -m` and `vmstat -z`. The first `vmstat -m` after a boot wires about 110 pages by itself, which failed the memory step of the first `bulk-test.sh` run after a boot; that run now passes (4 of 4 steps, twice, on the Zero 2 W).
 
 ### Fixed
+- Port `ports/freebsd-rpi-audio-kmod`: installs the four manual pages; `distinfo` names the v-prefixed archive, so `make checksum`, `stage`, `check-plist` and `package` pass.
 - The line for `/etc/rc.conf` that starts the modules at boot is now `kld_list="${kld_list} vchiq bcm2835_audio"`. The README, the manual pages and the hint of `tools/boot-check.sh` gave `kld_list+=" ..."`, which sh(1) does not take, so the modules were not loaded (issue #4). `boot-check.sh` reads the `${kld_list}` form and no longer counts a `+=` line.
 
 ## [0.3.0] - 2026-12-12
