@@ -64,9 +64,9 @@ The firmware of the Raspberry Pi boards marks the node disabled unless
 .Li dtparam=i2s=on
 is in
 .Pa config.txt .
-It has been run on the Raspberry Pi 3 Model B (arm64) and the Raspberry
-Pi 2 Model B (armv7) and the Raspberry Pi Zero 2 W (arm64), through its test
-sysctls only; the Raspberry Pi 4 has not been run.
+It has been run on the Raspberry Pi 4 Model B, the Raspberry Pi 3 Model B
+and the Raspberry Pi Zero 2 W (arm64) and on the Raspberry Pi 2 Model B
+(armv7), through its test sysctls only.
 The armv7 GENERIC kernel has no
 .Li audio_soc
 driver, so there the device attaches and its test sysctls work, but no
@@ -94,7 +94,9 @@ Default
 measured on the Raspberry Pi 3 Model B.
 .It Va dev.bcm2835_i2s.0.clock_source
 Clock manager source: 1 oscillator (rate from the device tree), 6 PLLD
-(500 MHz).
+(500 MHz; 750 MHz when the clock controller is
+.Dq brcm,bcm2711-cprman ,
+the Raspberry Pi 4).
 Default 6.
 .It Va dev.bcm2835_i2s.0.mash
 MASH stages of the fractional divider, 0 to 3.

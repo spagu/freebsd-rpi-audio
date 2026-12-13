@@ -260,8 +260,8 @@ i2s_selftest(struct bcm2835_i2s_softc *sc, int mode)
 	error = i2s_clock_for_rate(sc, sc->speed, &d);
 	if (error != 0)
 		return (error);
-	want = i2s_clk_rate(sc->cm_src == CM_SRC_OSC ? sc->cm.osc_hz :
-	    500000000, &d, sc->cm_frac) / (2 * I2S_SLOT_BITS);
+	want = i2s_clk_rate(i2s_source_hz(sc), &d, sc->cm_frac) /
+	    (2 * I2S_SLOT_BITS);
 	saved = sc->link;
 	i2s_test_link(sc);
 	if (mode == 3) {

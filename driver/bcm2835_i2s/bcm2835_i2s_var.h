@@ -90,6 +90,7 @@ struct bcm2835_i2s_softc {
 int		i2s_clock_start(struct bcm2835_i2s_softc *sc, uint32_t off,
 		    const struct i2s_clkdiv *d, uint32_t src);
 void		i2s_clock_stop(struct bcm2835_i2s_softc *sc, uint32_t off);
+uint64_t	i2s_source_hz(const struct bcm2835_i2s_softc *sc);
 int		i2s_clock_for_rate(struct bcm2835_i2s_softc *sc,
 		    uint32_t rate, struct i2s_clkdiv *d);
 int		i2s_sync_wait(struct bcm2835_i2s_softc *sc, int usec);

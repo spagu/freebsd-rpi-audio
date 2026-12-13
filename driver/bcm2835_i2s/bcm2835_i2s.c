@@ -226,9 +226,10 @@ bcm2835_i2s_attach(device_t dev)
 	OF_device_register_xref(OF_xref_from_node(ofw_bus_get_node(dev)), dev);
 	if (bootverbose || !ofw_bus_status_okay(dev))
 		device_printf(dev, "FIFO 0x%jx, clock manager 0x%jx, "
-		    "PCM entry 0x%x, oscillator %ju Hz%s\n",
+		    "PCM entry 0x%x, oscillator %ju Hz, PLLD %ju Hz%s\n",
 		    (uintmax_t)sc->fifo_pa, (uintmax_t)sc->cm.pa, sc->cm_offset,
-		    (uintmax_t)sc->cm.osc_hz, ofw_bus_status_okay(dev) ? "" :
+		    (uintmax_t)sc->cm.osc_hz, (uintmax_t)sc->cm.plld_hz,
+		    ofw_bus_status_okay(dev) ? "" :
 		    ", node disabled (test only)");
 	return (0);
 }

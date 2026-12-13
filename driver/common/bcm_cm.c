@@ -23,6 +23,7 @@
 
 #include <dev/ofw/openfirm.h>
 #include <dev/ofw/ofw_bus.h>
+#include <dev/ofw/ofw_bus_subr.h>
 #include <dev/ofw/ofw_subr.h>
 
 #include "bcm_cm.h"
@@ -32,7 +33,8 @@
 /*
  * Maps the window of the clock controller that the first `clocks' entry
  * of dev's node names; that controller's own first `clocks' entry is the
- * oscillator.  No resource is allocated: bcm2835_clkman holds it.
+ * oscillator, and its compatible string tells the PLLD rate.  No resource
+ * is allocated: bcm2835_clkman holds it.
  */
 int
 bcm_cm_map(device_t dev, struct bcm_cm *cm)
@@ -55,6 +57,8 @@ bcm_cm_map(device_t dev, struct bcm_cm *cm)
 		    sizeof(hz)) > 0)
 			cm->osc_hz = hz;
 	}
+	cm->plld_hz = ofw_bus_node_is_compatible(node,
+	    "brcm,bcm2711-cprman") ? CM_PLLD_BCM2711_HZ : CM_PLLD_HZ;
 	cm->pa = pa;
 	cm->size = size;
 	cm->va = pmap_mapdev(pa, size);
