@@ -1,6 +1,6 @@
 <h1 align="center">freebsd-rpi-audio</h1>
 
-<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Release 0.3.0: sound on the jack of the Pi 4, the Pi 3 B and (with a kernel built with the patches) the Pi 2 B. The Zero 2 W loads the modules and plays to HDMI. The jack through PWM without the firmware has a volume control and runs on the Pi 3 B and the Pi 2 B; the I2S driver runs its self-tests on three boards.</b></p>
+<p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Release 0.3.0: sound on the jack of the Pi 4, the Pi 3 B and (with a kernel built with the patches) the Pi 2 B. The Zero 2 W loads the modules and plays to HDMI. The jack through PWM without the firmware has a volume control and runs on the Pi 3 B and the Pi 2 B; the I2S driver runs its self-tests on four boards.</b></p>
 
 <p align="center">
   <img alt="FreeBSD 15.1 and 15.2, arm64 and armv7" src="https://img.shields.io/badge/FreeBSD-15.1%20%C2%B7%2015.2%20%C2%B7%20arm64%20%C2%B7%20armv7-AB2B28?style=flat-square&labelColor=1f2328&logo=freebsd&logoColor=white">
@@ -53,7 +53,7 @@ echo 'kld_list="${kld_list} vchiq bcm2835_audio"' >> /etc/rc.conf
 sh tools/boot-check.sh         # after the next boot, before loading anything by hand; prints the rc.conf line for any module missing
 ```
 
-`make deinstall` removes what `install` put there; `DESTDIR` is honoured. Start at boot through `kld_list` works on the Pi 3 B and the Zero 2 W. A boot from power-off, `loader.conf` and the Pi 4 are not tried.
+`make deinstall` removes what `install` put there; `DESTDIR` is honoured. Start at boot through `kld_list` works on the Pi 4, the Pi 3 B and the Zero 2 W. A boot from power-off and `loader.conf` are not tried. Give `SYSDIR` the sources of the running release, for `make all` and for `make install`: modules built from another release do not load (`symbol sndbuf_getbuf undefined`).
 
 Test playback (build the player first):
 

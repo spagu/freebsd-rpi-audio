@@ -102,6 +102,7 @@ On `releng/15.2`: one hunk rejected, in `bcm2835_audio_release()`, because `de60
 | Audio worker exits when idle at detach; stops a running stream | No |
 | `identify` adds the `pcm` child once | No |
 | Service handle published after the open, queue drained | No |
+| One reader of the audio service queue at a time: the drain after the open and the callback on the slot thread hold an sx lock around the dequeue (without it two readers panicked the Pi 4 in `vchi_msg_dequeue()` during reloads **[M]**) | No |
 | Shim service freed after a retried close (`vchiq_shim.c`) | No |
 | `vchiq_shutdown` mutex not interruptible, retry kept (`vchiq_kern_lib.c`, `vchiq_core.c`) | No |
 | `freebuffer` sysctl description | No |
