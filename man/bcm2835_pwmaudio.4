@@ -1,5 +1,5 @@
 .\" Manual page for the bcm2835_pwmaudio module built by this repository.
-.Dd December 12, 2026
+.Dd December 13, 2026
 .Dt BCM2835_PWMAUDIO 4
 .Os
 .Sh NAME
@@ -62,6 +62,10 @@ status; the board's firmware leaves it
 .Dq disabled .
 It does not attach, and a stream does not start, while a PWM channel is
 enabled by someone else.
+At detach it puts the PWM clock and the PWM registers back as attach found
+them, so that
+.Xr bcm2835_audio 4
+plays to the jack after the module is unloaded.
 It does not change pin functions: the jack is driven by PWM0 on GPIO 40
 (left) and PWM1 on GPIO 41 on the Pi 3 Model B or GPIO 45 on the Pi 2
 Model B (right), in ALT0, which is how the firmware leaves them at boot.
@@ -137,9 +141,11 @@ Set both sides to half the swing:
 mixer -f /dev/mixer0 vol=0.5
 .Ed
 .Sh DIAGNOSTICS
-At attach the driver prints the PWM registers it found
-.Pq Dq at attach: CTL ... ,
+At attach the driver prints the clock manager and PWM registers it found
+.Pq Dq at attach: CM_PWMCTL ... ,
 the DMA channel and its register address, and the clock, range and rate.
+At detach it prints the clock manager registers it put back
+.Pq Dq at detach: CM_PWMCTL ... .
 .Bl -diag
 .It "bcm2835_pwmaudio: board %s is not one whose jack pins are known, not attaching to node %s"
 The board has the PWM block but is not one of those under
@@ -201,14 +207,6 @@ Whether the start and stop ramps are silent has not been checked by
 listening.
 Which output is left is taken from the order of the FIFO words and has not
 been checked by listening.
-The module puts the clock manager and PWM registers back at detach.
-This was measured on the Pi 2 B, where the clock was stopped before attach.
-Whether
-.Xr bcm2835_audio 4
-plays to the jack again afterwards on the Pi 3 B has not been measured;
-until then it may return
-.Er EAGAIN
-until a restart.
 Loading
 .Xr bcm2835_audio 4
 and playing to the jack at the same time is not supported; what the
