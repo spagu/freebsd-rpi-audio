@@ -269,6 +269,7 @@ main(void)
 	testNeedle();
 	testMatch();
 	testRetry();
+	testDebugAfter();
 	printf("%u of %u passed\n", passed, total);
 	return (passed == total ? 0 : 1);
 }

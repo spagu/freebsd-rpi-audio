@@ -443,7 +443,7 @@
  	bus_dmamap_unload(bcm_slots_dma_tag, bcm_slots_dma_map);
  	bus_dmamem_free(bcm_slots_dma_tag, g_slot_mem, bcm_slots_dma_map);
  	bus_dma_tag_destroy(bcm_slots_dma_tag);
-@@ -285,6 +572,1417 @@
+@@ -285,6 +572,1431 @@
  	return VCHIQ_SUCCESS;
  }
  
@@ -947,6 +947,17 @@
 +	}
 +	return (p);
 +}
++
++/*
++ * hw.vchiq.bulk_debug after a write of val over old that ended with err:
++ * val when the write took, old when it failed, so that a refused write
++ * changes nothing.
++ */
++static int
++bulk_debug_after(int old, int val, int err)
++{
++	return (err == 0 ? val : old);
++}
 +/* bulk probe helpers: end */
 +
 +/*
@@ -1143,10 +1154,12 @@
 + * hw.vchiq.bulk_debug.  A value other than 3 frees the probe block; 3 takes
 + * it now, with BULK_PROBE_TRIES tries, so that the first transmit finds it
 + * (a try at the transmit is one, and its failure refuses that transmit).
-+ * A refused block is returned as the error of the write; the value stays
-+ * set.  Not EAGAIN: sysctl(2) repeats a write that returns it.  The loader
-+ * tunable comes through here before bulk_probe_lock is set up (cold): no
-+ * block exists then, and none is taken.
++ * A refused block is returned as the error of the write and the value
++ * stays what it was (see bulk_debug_after()); the block is taken before 3
++ * is set, so no transmit sees 3 without one.  Not EAGAIN: sysctl(2)
++ * repeats a write that returns it.  The loader tunable comes through here
++ * before bulk_probe_lock is set up (cold): no block exists then, and none
++ * is taken.
 + */
 +static int
 +vchiq_bulk_debug_sysctl(SYSCTL_HANDLER_ARGS)
@@ -1157,15 +1170,16 @@
 +	err = sysctl_handle_int(oidp, &val, 0, req);
 +	if (err != 0 || req->newptr == NULL)
 +		return (err);
-+	vchiq_bulk_debug = val;
-+	if (val != 3 && bulk_probe.kva != NULL)
++	if (val == 3 && !cold &&
++	    lock_initialized(&bulk_probe_lock.lock_object)) {
++		sx_xlock(&bulk_probe_lock);
++		if (bulk_probe.kva == NULL)
++			err = bulk_probe_take(BULK_PROBE_TRIES);
++		sx_xunlock(&bulk_probe_lock);
++	}
++	vchiq_bulk_debug = bulk_debug_after(vchiq_bulk_debug, val, err);
++	if (vchiq_bulk_debug != 3 && bulk_probe.kva != NULL)
 +		bulk_probe_exit();
-+	if (val != 3 || cold ||
-+	    !lock_initialized(&bulk_probe_lock.lock_object))
-+		return (0);
-+	sx_xlock(&bulk_probe_lock);
-+	err = bulk_probe.kva != NULL ? 0 : bulk_probe_take(BULK_PROBE_TRIES);
-+	sx_xunlock(&bulk_probe_lock);
 +	return (err);
 +}
 +
@@ -1861,7 +1875,7 @@
  VCHIQ_STATUS_T
  vchiq_prepare_bulk_data(VCHIQ_BULK_T *bulk, VCHI_MEM_HANDLE_T memhandle,
  	void *offset, int size, int dir)
-@@ -301,11 +1999,17 @@
+@@ -301,11 +2013,17 @@
  			: PAGELIST_WRITE,
  			current,
  			bi);
@@ -1881,7 +1895,7 @@
  
  	/* Store the pagelist address in remote_data, which isn't used by the
  	   slave. */
-@@ -317,8 +2021,17 @@
+@@ -317,8 +2035,17 @@
  void
  vchiq_complete_bulk(VCHIQ_BULK_T *bulk)
  {
@@ -1900,7 +1914,7 @@
  }
  
  void
-@@ -388,57 +2101,135 @@
+@@ -388,57 +2115,135 @@
   * Local functions
   */
  
@@ -1958,7 +1972,7 @@
 +		pl->error = EFBIG;
 +		return;
 +	}
- 
++
 +	bulk_entries_init(&ent, pl->addrs, pl->form);
 +	for (i = 0; i < nseg; i++) {
 +		/*
@@ -1978,7 +1992,7 @@
 +	bulk_entries_end(&ent);
 +	pl->error = 0;
 +}
-+
+ 
 +/*
 + * There is a potential problem with partial cache lines at the ends of
 + * the block when reading: if the CPU touched anything in the same line,
@@ -2066,7 +2080,7 @@
  	err = bus_dma_tag_create(
  	    NULL,
  	    PAGE_SIZE, 0,	       /* alignment, boundary */
-@@ -449,72 +2240,100 @@
+@@ -449,72 +2254,100 @@
  	    pagelist_size, 0,		/* maxsegsize, flags */
  	    NULL, NULL,		 /* lockfunc, lockarg */
  	    &bi->pagelist_dma_tag);
@@ -2170,18 +2184,18 @@
 +			goto failed_map;
  		}
 +		goto have_data;
- 	}
- 
--	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
--	addridx++;
++	}
++
 +	err = bus_dmamap_create(g_data_dma_tag, 0, &bi->data_dma_map);
 +	if (err != 0) {
 +		vchiq_log_error(vchiq_core_log_level,
 +		    "cannot create DMA map for bulk data");
 +		err = -ENOMEM;
 +		goto failed_map;
-+	}
-+
+ 	}
+ 
+-	addrs[addridx] = (uint32_t)(uintptr_t)base_addr + run;
+-	addridx++;
 +	pl.addrs = pagelist->addrs;
 +	pl.num_pages = num_pages;
 +	pl.offset = offset;
@@ -2207,7 +2221,7 @@
  
  	/* Partial cache lines (fragments) require special measures */
  	if ((type == PAGELIST_READ) &&
-@@ -524,8 +2343,8 @@
+@@ -524,8 +2357,8 @@
  		char *fragments;
  
  		if (down_interruptible(&g_free_fragments_sema) != 0) {
@@ -2218,7 +2232,7 @@
  		}
  
  		WARN_ON(g_free_fragments == NULL);
-@@ -536,25 +2355,67 @@
+@@ -536,25 +2369,67 @@
  		g_free_fragments = *(char **) g_free_fragments;
  		up(&g_free_fragments_mutex);
  		pagelist->type =
@@ -2296,7 +2310,7 @@
  failed_alloc:
  	bus_dma_tag_destroy(bi->pagelist_dma_tag);
  
-@@ -579,6 +2440,34 @@
+@@ -579,6 +2454,34 @@
  
  	pages = PAGELIST_PAGES(pagelist, num_pages);
  
@@ -2331,7 +2345,7 @@
  	/* Deal with any partial cache lines (fragments) */
  	if (pagelist->type >= PAGELIST_READ_WITH_FRAGMENTS) {
  		char *fragments = g_fragments_base +
-@@ -602,7 +2491,12 @@
+@@ -602,7 +2505,12 @@
  		if ((actual >= 0) && (head_bytes < actual) &&
  			(tail_bytes != 0)) {
  
@@ -2345,7 +2359,7 @@
  				(((vm_offset_t)bi->buf + actual) % PAGE_SIZE) - tail_bytes,
  				fragments + g_cache_line_size,
  				tail_bytes);
-@@ -615,16 +2509,24 @@
+@@ -615,16 +2523,24 @@
  		up(&g_free_fragments_sema);
  	}
  

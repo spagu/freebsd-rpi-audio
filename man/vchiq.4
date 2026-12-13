@@ -102,8 +102,9 @@ which
 reports as
 .Dq type is unknown to this program ,
 and the console says so.
-The value stays 3: each transmit then tries once to take the block and is
-refused with
+The value then stays what it was before the write.
+With the loader tunable at 3 no block is taken at boot: each transmit
+tries once to take it and is refused with
 .Er EIO
 while none is free.
 The driver fills the block so

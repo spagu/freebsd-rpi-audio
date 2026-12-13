@@ -1,6 +1,7 @@
 /*
- * Host test of bulk_probe_retry(), the bounded tries of the probe block;
- * included by bulk-probe-test.c, which holds the helpers and check().
+ * Host test of bulk_probe_retry(), the bounded tries of the probe block,
+ * and of bulk_debug_after(), the value a write of hw.vchiq.bulk_debug
+ * leaves; included by bulk-probe-test.c, which holds the helpers and check().
  */
 
 /* A take() that fails failures times, then returns a block. */
@@ -65,4 +66,21 @@ testRetry(void)
 	p = retryRun(0, 0, retryWait);
 	check("retry: 0 tries never calls take",
 	    p == NULL && retryState.calls == 0);
+}
+
+static void
+testDebugAfter(void)
+{
+	check("debug after: a refused 3 keeps 0",
+	    bulk_debug_after(0, 3, 12) == 0);
+	check("debug after: a refused 3 keeps 2",
+	    bulk_debug_after(2, 3, 12) == 2);
+	check("debug after: a refused 3 over 3 stays 3",
+	    bulk_debug_after(3, 3, 12) == 3);
+	check("debug after: a taken 3 is set",
+	    bulk_debug_after(0, 3, 0) == 3);
+	check("debug after: 0 over 3 is set",
+	    bulk_debug_after(3, 0, 0) == 0);
+	check("debug after: any error keeps the old value",
+	    bulk_debug_after(1, 2, 22) == 1);
 }
