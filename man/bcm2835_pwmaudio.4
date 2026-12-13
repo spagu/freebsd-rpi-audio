@@ -202,7 +202,10 @@ so whole samples are not dropped; whether it can be heard is not known.
 Channel 1 alone shows no gaps; the DMA request and panic thresholds, the
 DMA priority, the wait for write responses and waiting for the FIFO to
 fill before the channels start do not change it.
-What decides the state is not known.
+What decides the state is the source of the PWM clock: with PLLC it does
+not occur, but the rate of PLLC follows the core clock setting, so the
+driver uses PLLD.
+Enabling the two channels a few microseconds apart stops playback.
 Whether the start and stop ramps are silent has not been checked by
 listening.
 Which output is left is taken from the order of the FIFO words and has not
