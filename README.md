@@ -1,3 +1,5 @@
+> **This repository has moved.** The code is now in [`drivers/audio` of spagu/freebsd-rpi-drivers](https://github.com/spagu/freebsd-rpi-drivers/tree/main/drivers/audio). New work and releases happen there; this repository stays for its history.
+
 <h1 align="center">freebsd-rpi-audio</h1>
 
 <p align="center">On-board sound for Raspberry Pi under FreeBSD, through the VideoCore firmware. <b>Release 0.3.0: sound on the jack of the Pi 4, the Pi 3 B and (with a kernel built with the patches) the Pi 2 B. The Zero 2 W loads the modules and plays to HDMI. The jack through PWM without the firmware has a volume control and runs on the Pi 3 B and the Pi 2 B; the I2S driver runs its self-tests on four boards.</b></p>
